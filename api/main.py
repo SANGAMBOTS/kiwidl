@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # Load environment variables
@@ -383,8 +384,25 @@ def fetch_instagram_media_info_direct(shortcode: str, cookie_file: Optional[Path
     return None
 
 
+DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
+if (DIST_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
+
+
+@app.get("/og-image.png")
+def og_image():
+    img = DIST_DIR / "og-image.png"
+    if img.exists():
+        return FileResponse(img)
+    raise HTTPException(status_code=404, detail="Not found")
+
+
 @app.get("/")
-def root():
+def root(request: Request):
+    host = request.headers.get("host", "").lower()
+    index_file = DIST_DIR / "index.html"
+    if index_file.exists() and not host.startswith("api."):
+        return FileResponse(index_file)
     return {
         "service": "KiwiAPI",
         "status": "online",
