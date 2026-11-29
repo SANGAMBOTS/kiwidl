@@ -17,7 +17,8 @@ WORKDIR /app
 COPY api/requirements.txt ./api/requirements.txt
 COPY bot/requirements.txt ./bot/requirements.txt
 RUN pip install --no-cache-dir -r api/requirements.txt \
-    && pip install --no-cache-dir -r bot/requirements.txt
+    && pip install --no-cache-dir -r bot/requirements.txt \
+    && pip install --no-cache-dir -U yt-dlp
 
 # Copy source code
 COPY api/ ./api/
