@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: kiwiapi-prod
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: TMP_DIR
+        value: /tmp/kiwiapi
+      - key: TEMP_DIR
+        value: /tmp/kiwibot
+      - key: COOKIES_FILE
+        value: /app/cookies.txt
+      - key: MAX_SECONDS
+        value: "1800"
+      - key: ALLOWED_ORIGINS
+        value: https://dl.kiwiapi.net

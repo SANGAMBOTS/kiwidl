@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONUNBUFFERED=1
+export TMP_DIR="${TMP_DIR:-/tmp/kiwiapi}"
+export TEMP_DIR="${TEMP_DIR:-/tmp/kiwibot}"
+export COOKIES_FILE="${COOKIES_FILE:-/app/cookies.txt}"
+export INTERNAL_API_BASE="http://127.0.0.1:${PORT:-8000}"
+mkdir -p "$TMP_DIR" "$TEMP_DIR"
+
+# Start KiwiAPI (FastAPI + uvicorn)
+echo "[start.sh] Starting KiwiAPI on 0.0.0.0:${PORT:-8000}..."
+cd /app
+uvicorn api.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1 &
+API_PID=$!
+
+# Wait for local API to be ready before starting Telegram bot
+for i in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${PORT:-8000}/health" >/dev/null 2>&1; then
+    echo "[start.sh] KiwiAPI is up!"
+    break
+  fi
+  sleep 1
+done
+
+# Start KiwiBot with auto-restart in background
+(
+  cd /app/bot
+  while true; do
+    echo "[start.sh] Starting KiwiBot..."
+    python bot.py || true
+    echo "[start.sh] KiwiBot exited, restarting in 3s..."
+    sleep 3
+  done
+) &
+BOT_PID=$!
+
+cleanup() {
+  kill "$BOT_PID" "$API_PID" 2>/dev/null || true
+}
+trap cleanup SIGTERM SIGINT
+
+# Keep container tied to uvicorn (web process)
+wait "$API_PID"
+EXIT_CODE=$?
+kill "$BOT_PID" 2>/dev/null || true
+exit "$EXIT_CODE"
