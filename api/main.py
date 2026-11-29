@@ -397,6 +397,22 @@ def og_image():
     raise HTTPException(status_code=404, detail="Not found")
 
 
+@app.get("/sitemap.xml")
+def sitemap():
+    sm = DIST_DIR / "sitemap.xml"
+    if sm.exists():
+        return FileResponse(sm, media_type="application/xml")
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get("/robots.txt")
+def robots():
+    rb = DIST_DIR / "robots.txt"
+    if rb.exists():
+        return FileResponse(rb, media_type="text/plain")
+    raise HTTPException(status_code=404, detail="Not found")
+
+
 @app.get("/")
 def root(request: Request):
     host = request.headers.get("host", "").lower()
