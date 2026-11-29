@@ -23,7 +23,8 @@ RUN pip install --no-cache-dir -r api/requirements.txt \
 COPY api/ ./api/
 COPY bot/ ./bot/
 COPY dist/ ./dist/
-COPY cookies.txt ./cookies.txt
+# cookies.txt is injected via Render Secret Files at /app/cookies.txt
+# (not committed to git for security)
 COPY start.sh ./start.sh
 RUN chmod +x start.sh
 
