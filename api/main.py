@@ -823,6 +823,34 @@ async def get_job_status(job_id: str, authenticated: bool = Depends(verify_api_k
     return {"status": job["status"], "error": job.get("error")}
 
 
+def _delete_file_after_delay(file_path: str, job_id: str, delay_seconds: int = 600):
+    """Delete the served file and its parent temp folder after delay_seconds (default 10 min)."""
+    import threading
+
+    def _do_delete():
+        try:
+            time.sleep(delay_seconds)
+            p = Path(file_path)
+            # Remove the file
+            if p.exists():
+                p.unlink(missing_ok=True)
+                logger.info(f"[cleanup] Deleted served file after {delay_seconds}s: {file_path}")
+            # Remove parent temp dir if empty
+            parent = p.parent
+            if parent.exists() and parent != TMP_DIR:
+                try:
+                    shutil.rmtree(parent, ignore_errors=True)
+                except Exception:
+                    pass
+            # Remove from job store
+            jobs.pop(job_id, None)
+        except Exception as ex:
+            logger.warning(f"[cleanup] Error deleting {file_path}: {ex}")
+
+    t = threading.Thread(target=_do_delete, daemon=True)
+    t.start()
+
+
 @app.get("/v1/files/{job_id}")
 @app.head("/v1/files/{job_id}")
 async def get_job_file(job_id: str):
@@ -836,6 +864,11 @@ async def get_job_file(job_id: str):
 
     ext = Path(file_path).suffix.lower()
     media_type = "video/mp4" if ext == ".mp4" else ("video/webm" if ext == ".webm" else ("audio/mpeg" if ext == ".mp3" else "application/octet-stream"))
+
+    # Schedule deletion 10 minutes after file is served
+    FILE_TTL_AFTER_SERVE = 600  # 10 minutes
+    _delete_file_after_delay(file_path, job_id, delay_seconds=FILE_TTL_AFTER_SERVE)
+
     return FileResponse(
         path=file_path,
         filename=job.get("filename", "download"),
