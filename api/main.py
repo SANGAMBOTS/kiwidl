@@ -411,7 +411,7 @@ def root(request: Request):
     }
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     return {"status": "ok", "time": time.time()}
 
