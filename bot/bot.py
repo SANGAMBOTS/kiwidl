@@ -926,13 +926,24 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tmp_file = None
     try:
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            # 1. Search track
-            search_resp = await client.get(
-                "https://music.yukiapi.site/api/search",
-                params={"q": query, "key": YUKI_API_KEY},
-            )
-            search_resp.raise_for_status()
-            data = search_resp.json()
+            # 1. Search track (primary + failover)
+            data = None
+            last_search_err = None
+            for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                try:
+                    search_resp = await client.get(
+                        f"{base}/api/search",
+                        params={"q": query, "key": YUKI_API_KEY},
+                    )
+                    search_resp.raise_for_status()
+                    data = search_resp.json()
+                    break
+                except Exception as err:
+                    last_search_err = err
+                    continue
+
+            if data is None:
+                raise last_search_err
 
             # Support both list and dict response shapes
             results = data if isinstance(data, list) else (data.get("results") or data.get("data") or data.get("items") or [])
