@@ -990,6 +990,12 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             await status_msg.delete()
 
+    except httpx.HTTPStatusError as e:
+        logger.error(f"/song HTTP error {e.response.status_code}: {e.response.text[:300]}")
+        await status_msg.edit_text(
+            f"❌ *{sc('Yuki API error:')}* `HTTP {e.response.status_code}`",
+            parse_mode=constants.ParseMode.MARKDOWN,
+        )
     except Exception as e:
         logger.error(f"/song error: {type(e).__name__}: {e}", exc_info=True)
         await status_msg.edit_text(
