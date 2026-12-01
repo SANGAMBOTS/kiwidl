@@ -32,8 +32,9 @@ from telegram.ext import (
 )
 
 import psutil
+import httpx
 
-from config import BOT_TOKEN, BOT_USERNAME, TEMP_DIR
+from config import BOT_TOKEN, BOT_USERNAME, TEMP_DIR, YUKI_API_KEY
 from api_client import KiwiApiClient
 from admin import (
     sc,
