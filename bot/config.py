@@ -9,6 +9,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "KiwiDownloaderBot").strip().lstrip("@")
 API_BASE = os.getenv("API_BASE", "https://api.kiwiapi.net").strip().rstrip("/")
 API_KEY = os.getenv("API_KEY", "").strip()
+YUKI_API_KEY = os.getenv("YUKI_API_KEY", "").strip()
 TEMP_DIR = Path(os.getenv("TEMP_DIR", str(BASE_DIR / "tmp")))
 
 TEMP_DIR.mkdir(parents=True, exist_ok=True)

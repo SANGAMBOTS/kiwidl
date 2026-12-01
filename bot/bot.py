@@ -892,6 +892,114 @@ async def audio_recognize_command(update: Update, context: ContextTypes.DEFAULT_
     await identify_and_send_song(update, context, status_msg, url)
 
 
+async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Direct command /song <song name> (via Yuki Music API) or /song <url> (identify)"""
+    query = " ".join(context.args).strip() if context.args else ""
+
+    # If it's a URL or reply with URL, fall back to song identification
+    if query.startswith(("http://", "https://")) or (
+        not query and update.message.reply_to_message and update.message.reply_to_message.text
+    ):
+        await audio_recognize_command(update, context)
+        return
+
+    if not query:
+        await update.message.reply_text(
+            f"ℹ️ *{sc('Usage')}:* `/song <song name>` {sc('or')} `/song <url>`",
+            parse_mode=constants.ParseMode.MARKDOWN,
+        )
+        return
+
+    if not config.YUKI_API_KEY:
+        await update.message.reply_text(
+            f"❌ *{sc('Yuki Music API key is not configured.')}*",
+            parse_mode=constants.ParseMode.MARKDOWN,
+        )
+        return
+
+    status_msg = await update.message.reply_text(
+        f"🎵 *{sc('Searching for')}* `{query}`...",
+        parse_mode=constants.ParseMode.MARKDOWN,
+    )
+
+    tmp_file = None
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            # 1. Search track
+            search_resp = await client.get(
+                "https://music.yukiapi.site/api/search",
+                params={"q": query, "key": config.YUKI_API_KEY},
+            )
+            search_resp.raise_for_status()
+            data = search_resp.json()
+
+            # Support both list and dict response shapes
+            results = data if isinstance(data, list) else (data.get("results") or data.get("data") or data.get("items") or [])
+            if not results:
+                await status_msg.edit_text(
+                    f"❌ *{sc('No song found for')}* `{query}`",
+                    parse_mode=constants.ParseMode.MARKDOWN,
+                )
+                return
+
+            track = results[0]
+            video_id = track.get("video_id") or track.get("id") or track.get("videoId")
+            title = track.get("title") or query
+            artist = track.get("artist") or track.get("artists") or track.get("channel") or "KiwiAPI"
+            if isinstance(artist, list):
+                artist = ", ".join(str(a) for a in artist)
+
+            if not video_id:
+                await status_msg.edit_text(f"❌ *{sc('Could not resolve track ID.')}*", parse_mode=constants.ParseMode.MARKDOWN)
+                return
+
+            await status_msg.edit_text(
+                f"⬇️ *{sc('Downloading')}* `{title}`...",
+                parse_mode=constants.ParseMode.MARKDOWN,
+            )
+
+            # 2. Stream audio with primary + failover
+            audio_bytes = None
+            for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                try:
+                    stream_resp = await client.get(
+                        f"{base}/stream/{video_id}",
+                        params={"key": config.YUKI_API_KEY, "type": "audio"},
+                    )
+                    if stream_resp.status_code == 200 and stream_resp.content:
+                        audio_bytes = stream_resp.content
+                        break
+                except Exception:
+                    continue
+
+            if not audio_bytes:
+                await status_msg.edit_text(f"❌ *{sc('Failed to download audio stream.')}*", parse_mode=constants.ParseMode.MARKDOWN)
+                return
+
+            tmp_file = config.TEMP_DIR / f"yuki_{video_id}_{int(time.time())}.mp3"
+            tmp_file.write_bytes(audio_bytes)
+
+            with open(tmp_file, "rb") as f:
+                await update.message.reply_audio(
+                    audio=f,
+                    title=str(title)[:64],
+                    performer=str(artist)[:64],
+                    caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{config.BOT_USERNAME}_",
+                    parse_mode=constants.ParseMode.MARKDOWN,
+                )
+            await status_msg.delete()
+
+    except Exception as e:
+        logger.error(f"/song error: {e}")
+        await status_msg.edit_text(
+            f"❌ *{sc('Failed to fetch song. Please try again.')}*",
+            parse_mode=constants.ParseMode.MARKDOWN,
+        )
+    finally:
+        if tmp_file and tmp_file.exists():
+            tmp_file.unlink(missing_ok=True)
+
+
 async def anime_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Direct command /anime <url>"""
     url = None
@@ -1391,7 +1499,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("extract", extract_command))
     app.add_handler(CommandHandler("audio", audio_recognize_command))
-    app.add_handler(CommandHandler("song", audio_recognize_command))
+    app.add_handler(CommandHandler("song", song_command))
     app.add_handler(CommandHandler("anime", anime_command))
     app.add_handler(CommandHandler("tr", transcript_command))
     app.add_handler(CommandHandler("transcript", transcript_command))
