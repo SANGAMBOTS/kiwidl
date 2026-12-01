@@ -991,9 +991,9 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status_msg.delete()
 
     except Exception as e:
-        logger.error(f"/song error: {e}")
+        logger.error(f"/song error: {type(e).__name__}: {e}", exc_info=True)
         await status_msg.edit_text(
-            f"❌ *{sc('Failed to fetch song. Please try again.')}*",
+            f"❌ *{sc('Failed to fetch song:')}* `{type(e).__name__}`",
             parse_mode=constants.ParseMode.MARKDOWN,
         )
     finally:
