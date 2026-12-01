@@ -910,7 +910,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if not config.YUKI_API_KEY:
+    if not YUKI_API_KEY:
         await update.message.reply_text(
             f"❌ *{sc('Yuki Music API key is not configured.')}*",
             parse_mode=constants.ParseMode.MARKDOWN,
@@ -928,7 +928,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # 1. Search track
             search_resp = await client.get(
                 "https://music.yukiapi.site/api/search",
-                params={"q": query, "key": config.YUKI_API_KEY},
+                params={"q": query, "key": YUKI_API_KEY},
             )
             search_resp.raise_for_status()
             data = search_resp.json()
@@ -964,7 +964,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try:
                     stream_resp = await client.get(
                         f"{base}/stream/{video_id}",
-                        params={"key": config.YUKI_API_KEY, "type": "audio"},
+                        params={"key": YUKI_API_KEY, "type": "audio"},
                     )
                     if stream_resp.status_code == 200 and stream_resp.content:
                         audio_bytes = stream_resp.content
@@ -976,7 +976,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await status_msg.edit_text(f"❌ *{sc('Failed to download audio stream.')}*", parse_mode=constants.ParseMode.MARKDOWN)
                 return
 
-            tmp_file = config.TEMP_DIR / f"yuki_{video_id}_{int(time.time())}.mp3"
+            tmp_file = TEMP_DIR / f"yuki_{video_id}_{int(time.time())}.mp3"
             tmp_file.write_bytes(audio_bytes)
 
             with open(tmp_file, "rb") as f:
@@ -984,7 +984,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     audio=f,
                     title=str(title)[:64],
                     performer=str(artist)[:64],
-                    caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{config.BOT_USERNAME}_",
+                    caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{BOT_USERNAME}_",
                     parse_mode=constants.ParseMode.MARKDOWN,
                 )
             await status_msg.delete()
