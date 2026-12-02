@@ -911,6 +911,11 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    status_msg = await update.message.reply_text(
+        f"🎵 *{sc('Searching for')}* `{query}`...",
+        parse_mode=constants.ParseMode.MARKDOWN,
+    )
+
     tmp_file = None
     try:
         audio_bytes = None
