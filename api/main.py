@@ -520,6 +520,46 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
                     "images": image_options,
                 }
 
+    # Primary extractor: Rust Innertube microservice for YouTube/Shorts
+    if "youtube.com" in url.lower() or "youtu.be" in url.lower():
+        try:
+            def _rust_info():
+                req = urllib.request.Request(
+                    "http://127.0.0.1:8001/extract",
+                    data=json.dumps({"url": url}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            rdata = await loop.run_in_executor(None, _rust_info)
+            if rdata.get("success") and rdata.get("formats"):
+                dur_sec = rdata.get("duration") or 0
+                dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}" if dur_sec else ""
+                seen_q = set()
+                video_opts = []
+                for f in sorted(rdata["formats"], key=lambda x: x.get("bitrate", 0), reverse=True):
+                    if f.get("has_video"):
+                        q = f.get("quality", "HD")
+                        if q not in seen_q:
+                            seen_q.add(q)
+                            video_opts.append({"label": f"{q} MP4", "size": "High Quality"})
+                return {
+                    "title": rdata.get("title") or "YouTube Video",
+                    "author": "YouTube",
+                    "duration": dur_str,
+                    "thumbnail": rdata.get("thumbnail") or "",
+                    "video": video_opts[:6] or [{"label": "1080p MP4", "size": "High Quality"}],
+                    "audio": [
+                        {"label": "MP3 320 kbps", "size": "High Quality"},
+                        {"label": "M4A 256 kbps", "size": "Original Audio"},
+                    ],
+                    "images": [],
+                }
+        except Exception as re_err:
+            logger.warning(f"Rust extractor /info fallback to yt-dlp: {re_err}")
+
     import yt_dlp
 
     ydl_opts = {
@@ -728,6 +768,64 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                             return
                 except Exception as ex:
                     logger.warning(f"Direct IG photo download fallback to yt-dlp: {ex}")
+
+    # Primary downloader: Rust Innertube microservice for YouTube/Shorts
+    if "youtube.com" in url.lower() or "youtu.be" in url.lower():
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:8001/extract",
+                data=json.dumps({"url": url}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                rdata = json.loads(resp.read().decode("utf-8"))
+
+            if rdata.get("success"):
+                safe_title = "".join(c for c in (rdata.get("title") or "kiwi_media") if c.isalnum() or c in " _-")[:50].strip() or "kiwi_media"
+                if media_type == "audio" and rdata.get("best_audio_url"):
+                    raw_audio = job_dir / f"{safe_title}.m4a"
+                    req_a = urllib.request.Request(rdata["best_audio_url"], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req_a, timeout=120) as r_a, open(raw_audio, "wb") as f_a:
+                        shutil.copyfileobj(r_a, f_a)
+
+                    out_mp3 = job_dir / f"{safe_title}.mp3"
+                    conv = subprocess.run(
+                        ["ffmpeg", "-y", "-i", str(raw_audio), "-vn", "-ab", "320k", str(out_mp3)],
+                        capture_output=True,
+                        timeout=120,
+                    )
+                    if conv.returncode == 0 and out_mp3.exists() and out_mp3.stat().st_size > 10_000:
+                        raw_audio.unlink(missing_ok=True)
+                        jobs[job_id]["status"] = "done"
+                        jobs[job_id]["file_path"] = str(out_mp3)
+                        jobs[job_id]["filename"] = out_mp3.name
+                        return
+                elif media_type == "video" and rdata.get("best_video_url") and rdata.get("best_audio_url"):
+                    raw_v = job_dir / "v_raw.mp4"
+                    raw_a = job_dir / "a_raw.m4a"
+                    req_v = urllib.request.Request(rdata["best_video_url"], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req_v, timeout=180) as r_v, open(raw_v, "wb") as f_v:
+                        shutil.copyfileobj(r_v, f_v)
+                    req_a = urllib.request.Request(rdata["best_audio_url"], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req_a, timeout=120) as r_a, open(raw_a, "wb") as f_a:
+                        shutil.copyfileobj(r_a, f_a)
+
+                    out_mp4 = job_dir / f"{safe_title}.mp4"
+                    merge = subprocess.run(
+                        ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c:v", "copy", "-c:a", "aac", str(out_mp4)],
+                        capture_output=True,
+                        timeout=180,
+                    )
+                    raw_v.unlink(missing_ok=True)
+                    raw_a.unlink(missing_ok=True)
+                    if merge.returncode == 0 and out_mp4.exists() and out_mp4.stat().st_size > 10_000:
+                        jobs[job_id]["status"] = "done"
+                        jobs[job_id]["file_path"] = str(out_mp4)
+                        jobs[job_id]["filename"] = out_mp4.name
+                        return
+        except Exception as re_err:
+            logger.warning(f"Rust extractor download fallback to yt-dlp for job {job_id}: {re_err}")
 
     import yt_dlp
 
