@@ -789,6 +789,12 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                     with urllib.request.urlopen(req_a, timeout=120) as r_a, open(raw_audio, "wb") as f_a:
                         shutil.copyfileobj(r_a, f_a)
 
+                    if "m4a" in quality.lower() and raw_audio.exists() and raw_audio.stat().st_size > 10_000:
+                        jobs[job_id]["status"] = "done"
+                        jobs[job_id]["file_path"] = str(raw_audio)
+                        jobs[job_id]["filename"] = raw_audio.name
+                        return
+
                     out_mp3 = job_dir / f"{safe_title}.mp3"
                     conv = subprocess.run(
                         ["ffmpeg", "-y", "-i", str(raw_audio), "-vn", "-ab", "320k", str(out_mp3)],
@@ -802,21 +808,35 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                         jobs[job_id]["filename"] = out_mp3.name
                         return
                 elif media_type == "video" and rdata.get("best_video_url") and rdata.get("best_audio_url"):
+                    from concurrent.futures import ThreadPoolExecutor
+
                     raw_v = job_dir / "v_raw.mp4"
                     raw_a = job_dir / "a_raw.m4a"
-                    req_v = urllib.request.Request(rdata["best_video_url"], headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req_v, timeout=180) as r_v, open(raw_v, "wb") as f_v:
-                        shutil.copyfileobj(r_v, f_v)
-                    req_a = urllib.request.Request(rdata["best_audio_url"], headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req_a, timeout=120) as r_a, open(raw_a, "wb") as f_a:
-                        shutil.copyfileobj(r_a, f_a)
+
+                    def _dl_stream(stream_url: str, dest: Path, tout: int):
+                        req_s = urllib.request.Request(stream_url, headers={"User-Agent": "Mozilla/5.0"})
+                        with urllib.request.urlopen(req_s, timeout=tout) as r_s, open(dest, "wb") as f_s:
+                            shutil.copyfileobj(r_s, f_s)
+
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        fv = pool.submit(_dl_stream, rdata["best_video_url"], raw_v, 180)
+                        fa = pool.submit(_dl_stream, rdata["best_audio_url"], raw_a, 120)
+                        fv.result()
+                        fa.result()
 
                     out_mp4 = job_dir / f"{safe_title}.mp4"
+                    # Try fast zero-reencode copy first, fallback to AAC transcode if needed
                     merge = subprocess.run(
-                        ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c:v", "copy", "-c:a", "aac", str(out_mp4)],
+                        ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c", "copy", str(out_mp4)],
                         capture_output=True,
-                        timeout=180,
+                        timeout=120,
                     )
+                    if merge.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size <= 10_000:
+                        merge = subprocess.run(
+                            ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c:v", "copy", "-c:a", "aac", str(out_mp4)],
+                            capture_output=True,
+                            timeout=180,
+                        )
                     raw_v.unlink(missing_ok=True)
                     raw_a.unlink(missing_ok=True)
                     if merge.returncode == 0 and out_mp4.exists() and out_mp4.stat().st_size > 10_000:
