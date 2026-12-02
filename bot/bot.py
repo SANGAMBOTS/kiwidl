@@ -502,6 +502,42 @@ async def extract_and_send_audio(
     except Exception:
         pass
 
+    # ULTRA-FAST PATH: Direct Yuki CDN stream to Telegram for YouTube URLs
+    if YUKI_API_KEY and ("youtube.com" in url.lower() or "youtu.be" in url.lower()):
+        m_yt = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url)
+        if m_yt:
+            vid = m_yt.group(1)
+            bot_user = context.bot.username or BOT_USERNAME
+            target_chat_id = update.effective_chat.id
+            reply_to = update.effective_message.message_id if update.effective_message else None
+            keyboard = None
+            if cache_id:
+                keyboard = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"🔍 {sc('Identify Song')}", callback_data=f"rec:{cache_id}")]
+                ])
+            for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                try:
+                    stream_url = f"{base}/stream/{vid}?key={YUKI_API_KEY}&type=audio"
+                    await context.bot.send_audio(
+                        chat_id=target_chat_id,
+                        audio=stream_url,
+                        title=title,
+                        performer=f"@{bot_user}",
+                        caption=f"❤️ @{bot_user}",
+                        reply_to_message_id=reply_to,
+                        reply_markup=keyboard,
+                        read_timeout=30,
+                        write_timeout=30,
+                    )
+                    increment_download_count()
+                    try:
+                        await status_msg.delete()
+                    except Exception:
+                        pass
+                    return
+                except Exception as y_err:
+                    logger.info(f"Direct Yuki stream failed ({y_err}), trying next...")
+
     job_id = await api_client.start_job(url=url, media_type="audio", quality="MP3 320 kbps")
     if not job_id:
         await status_msg.edit_text(f"❌ *{sc('Error dispatching audio extraction job.')}*", parse_mode=constants.ParseMode.MARKDOWN)
@@ -969,8 +1005,25 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     except Exception:
                         pass
 
-                # Stream from Yuki /stream/{video_id}
+                # ULTRA-FAST PATH: Let Telegram fetch Yuki stream URL directly (<1s, zero Render bandwidth)
                 if video_id:
+                    for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                        try:
+                            direct_url = f"{base}/stream/{video_id}?key={YUKI_API_KEY}&type=audio"
+                            await update.message.reply_audio(
+                                audio=direct_url,
+                                title=str(title)[:64],
+                                performer=str(artist)[:64],
+                                caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{BOT_USERNAME}_",
+                                parse_mode=constants.ParseMode.MARKDOWN,
+                                read_timeout=30,
+                                write_timeout=30,
+                            )
+                            await status_msg.delete()
+                            return
+                        except Exception:
+                            continue
+
                     await status_msg.edit_text(
                         f"⬇️ *{sc('Downloading')}* `{title}`...",
                         parse_mode=constants.ParseMode.MARKDOWN,
