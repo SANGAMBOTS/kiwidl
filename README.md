@@ -111,7 +111,7 @@ kiwidl/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/Sangamlabs/kiwidl.git
+git clone https://github.com/SANGAMBOTS/kiwidl.git
 cd kiwidl
 ```
 
