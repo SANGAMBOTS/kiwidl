@@ -923,65 +923,96 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         artist = "KiwiAPI"
         video_id = None
 
-        # 1. Try Yuki Music API (if key configured)
+        # 1. Resolve video_id & metadata (Yuki /api/search -> Rust /search -> YouTube HTML search)
         if YUKI_API_KEY:
-            try:
-                async with httpx.AsyncClient(
-                    timeout=60.0,
-                    follow_redirects=True,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-                ) as client:
-                    data = None
-                    for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
-                        try:
-                            search_resp = await client.get(
-                                f"{base}/api/search",
-                                params={"q": query, "key": YUKI_API_KEY},
-                                headers={"Accept": "application/json"},
-                            )
-                            search_resp.raise_for_status()
-                            data = search_resp.json()
-                            break
-                        except Exception:
-                            continue
-
-                    if data is not None:
-                        results = data if isinstance(data, list) else (
-                            data.get("results") or data.get("tracks") or data.get("items") or data.get("data") or []
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            ) as client:
+                data = None
+                for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                    try:
+                        search_resp = await client.get(
+                            f"{base}/api/search",
+                            params={"q": query, "key": YUKI_API_KEY},
+                            headers={"Accept": "application/json"},
                         )
-                        if results:
-                            track = results[0]
-                            video_id = track.get("video_id") or track.get("id") or track.get("videoId")
-                            title = track.get("title") or query
-                            artist = track.get("artist") or track.get("artists_text") or track.get("channel") or "KiwiAPI"
-                            if isinstance(artist, list):
-                                artist = ", ".join(str(a) for a in artist)
+                        search_resp.raise_for_status()
+                        data = search_resp.json()
+                        break
+                    except Exception:
+                        continue
 
-                            if video_id:
-                                await status_msg.edit_text(
-                                    f"⬇️ *{sc('Downloading')}* `{title}`...",
-                                    parse_mode=constants.ParseMode.MARKDOWN,
+                if data is not None:
+                    results = data if isinstance(data, list) else (
+                        data.get("results") or data.get("tracks") or data.get("items") or data.get("data") or []
+                    )
+                    if results:
+                        track = results[0]
+                        video_id = track.get("video_id") or track.get("id") or track.get("videoId")
+                        title = track.get("title") or query
+                        artist = track.get("artist") or track.get("artists_text") or track.get("channel") or "KiwiAPI"
+                        if isinstance(artist, list):
+                            artist = ", ".join(str(a) for a in artist)
+
+                # If Yuki /api/search failed (e.g. 503), resolve video_id via Rust Extractor or YouTube HTML
+                if not video_id:
+                    try:
+                        r_resp = await client.post("http://127.0.0.1:8001/search", json={"query": query})
+                        if r_resp.status_code == 200:
+                            rdata = r_resp.json()
+                            if rdata.get("title"):
+                                title = rdata["title"]
+                            for f in rdata.get("formats", []):
+                                m_id = re.search(r"[?&]id=([A-Za-z0-9_-]{11})", f.get("url", ""))
+                                if m_id:
+                                    video_id = m_id.group(1)
+                                    break
+                    except Exception:
+                        pass
+
+                if not video_id:
+                    try:
+                        yt_html = await client.get(
+                            "https://www.youtube.com/results",
+                            params={"search_query": query},
+                        )
+                        m_vid = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', yt_html.text)
+                        if m_vid:
+                            video_id = m_vid.group(1)
+                    except Exception:
+                        pass
+
+                # Stream from Yuki /stream/{video_id}
+                if video_id:
+                    await status_msg.edit_text(
+                        f"⬇️ *{sc('Downloading')}* `{title}`...",
+                        parse_mode=constants.ParseMode.MARKDOWN,
+                    )
+                    async with httpx.AsyncClient(
+                        timeout=60.0,
+                        follow_redirects=True,
+                        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                    ) as sclient:
+                        for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                            try:
+                                stream_resp = await sclient.get(
+                                    f"{base}/stream/{video_id}",
+                                    params={"key": YUKI_API_KEY, "type": "audio"},
+                                    headers={"Accept": "*/*"},
                                 )
-                                for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
-                                    try:
-                                        stream_resp = await client.get(
-                                            f"{base}/stream/{video_id}",
-                                            params={"key": YUKI_API_KEY, "type": "audio"},
-                                            headers={"Accept": "*/*"},
-                                        )
-                                        ct = stream_resp.headers.get("content-type", "").lower()
-                                        if (
-                                            stream_resp.status_code == 200
-                                            and len(stream_resp.content) > 10_000
-                                            and "text/html" not in ct
-                                            and "application/json" not in ct
-                                        ):
-                                            audio_bytes = stream_resp.content
-                                            break
-                                    except Exception:
-                                        continue
-            except Exception as yuki_err:
-                logger.warning(f"Yuki API failed, falling back to yt-dlp: {yuki_err}")
+                                ct = stream_resp.headers.get("content-type", "").lower()
+                                if (
+                                    stream_resp.status_code == 200
+                                    and len(stream_resp.content) > 10_000
+                                    and "text/html" not in ct
+                                    and "application/json" not in ct
+                                ):
+                                    audio_bytes = stream_resp.content
+                                    break
+                            except Exception:
+                                continue
 
         # 2. Fallback to Rust Extractor (Innertube IOS/ANDROID high quality)
         if not audio_bytes and not tmp_file:
