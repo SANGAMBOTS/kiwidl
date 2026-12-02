@@ -923,10 +923,10 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         artist = "KiwiAPI"
         video_id = None
 
-        # 1. Resolve video_id & metadata (Yuki /api/search -> Rust /search -> YouTube HTML search)
+        # 1. Resolve video_id & metadata (Yuki /api/search -> YouTube HTML / Rust /search)
         if YUKI_API_KEY:
             async with httpx.AsyncClient(
-                timeout=30.0,
+                timeout=6.0,
                 follow_redirects=True,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             ) as client:
@@ -956,22 +956,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         if isinstance(artist, list):
                             artist = ", ".join(str(a) for a in artist)
 
-                # If Yuki /api/search failed (e.g. 503), resolve video_id via Rust Extractor or YouTube HTML
-                if not video_id:
-                    try:
-                        r_resp = await client.post("http://127.0.0.1:8001/search", json={"query": query})
-                        if r_resp.status_code == 200:
-                            rdata = r_resp.json()
-                            if rdata.get("title"):
-                                title = rdata["title"]
-                            for f in rdata.get("formats", []):
-                                m_id = re.search(r"[?&]id=([A-Za-z0-9_-]{11})", f.get("url", ""))
-                                if m_id:
-                                    video_id = m_id.group(1)
-                                    break
-                    except Exception:
-                        pass
-
+                # Fast YouTube HTML search if Yuki /api/search failed
                 if not video_id:
                     try:
                         yt_html = await client.get(
@@ -991,7 +976,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         parse_mode=constants.ParseMode.MARKDOWN,
                     )
                     async with httpx.AsyncClient(
-                        timeout=60.0,
+                        timeout=25.0,
                         follow_redirects=True,
                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
                     ) as sclient:
@@ -1100,6 +1085,8 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 performer=str(artist)[:64],
                 caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{BOT_USERNAME}_",
                 parse_mode=constants.ParseMode.MARKDOWN,
+                read_timeout=60,
+                write_timeout=60,
             )
         await status_msg.delete()
 
