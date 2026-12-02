@@ -5,7 +5,9 @@ export PYTHONUNBUFFERED=1
 export TMP_DIR="${TMP_DIR:-/tmp/kiwiapi}"
 export TEMP_DIR="${TEMP_DIR:-/tmp/kiwibot}"
 export COOKIES_FILE="${COOKIES_FILE:-/app/cookies.txt}"
-if [ -f /etc/secrets/cookies.txt ] && [ ! -f /app/cookies.txt ]; then
+if [ -n "${COOKIES_CONTENT:-}" ]; then
+  printf '%s\n' "$COOKIES_CONTENT" > /app/cookies.txt
+elif [ -f /etc/secrets/cookies.txt ] && [ ! -f /app/cookies.txt ]; then
   cp /etc/secrets/cookies.txt /app/cookies.txt
 fi
 export INTERNAL_API_BASE="http://127.0.0.1:${PORT:-8000}"
