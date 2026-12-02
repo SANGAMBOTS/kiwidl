@@ -575,7 +575,7 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["web_embedded", "tv", "mweb"],
+                "player_client": ["tv", "mweb", "web"],
             }
         },
     }
@@ -859,7 +859,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
         "merge_output_format": "mp4",
         "extractor_args": {
             "youtube": {
-                "player_client": ["web_embedded", "tv", "mweb"],
+                "player_client": ["tv", "mweb", "web"],
             }
         },
     }
@@ -888,7 +888,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
             bitrate = "256"
 
         ydl_opts.update({
-            "format": "bestaudio/best",
+            "format": "bestaudio/best/bv*+ba/b",
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": preferred_codec,
@@ -1249,7 +1249,7 @@ def _get_stream_and_duration(target_url: str):
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["web_embedded", "tv", "mweb"],
+                "player_client": ["tv", "mweb", "web"],
             }
         },
     }
@@ -1296,7 +1296,7 @@ def _download_lowres_video(target_url: str, out_file: Path, audio_only: bool = F
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["web_embedded", "tv", "mweb"],
+                "player_client": ["tv", "mweb", "web"],
             }
         },
     }
@@ -1794,7 +1794,7 @@ def _extract_native_subtitles(url: str) -> Optional[dict]:
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["web_embedded", "tv", "mweb"],
+                "player_client": ["tv", "mweb", "web"],
             }
         },
     }
