@@ -1,3 +1,9 @@
+FROM rust:1.83-slim AS rust-builder
+WORKDIR /build
+COPY rust-extractor/Cargo.toml ./Cargo.toml
+COPY rust-extractor/src ./src
+RUN cargo build --release
+
 FROM python:3.12-slim
 
 # Install system deps: ffmpeg, aria2, curl
@@ -19,6 +25,9 @@ COPY bot/requirements.txt ./bot/requirements.txt
 RUN pip install --no-cache-dir -r api/requirements.txt \
     && pip install --no-cache-dir -r bot/requirements.txt \
     && pip install --no-cache-dir -U yt-dlp
+
+# Copy compiled Rust extractor binary
+COPY --from=rust-builder /build/target/release/rust-extractor /usr/local/bin/rust-extractor
 
 # Copy source code
 COPY api/ ./api/

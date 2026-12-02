@@ -8,6 +8,11 @@ export COOKIES_FILE="${COOKIES_FILE:-/app/cookies.txt}"
 export INTERNAL_API_BASE="http://127.0.0.1:${PORT:-8000}"
 mkdir -p "$TMP_DIR" "$TEMP_DIR"
 
+# Start Rust Extractor microservice on 127.0.0.1:8001
+echo "[start.sh] Starting rust-extractor on 127.0.0.1:8001..."
+/usr/local/bin/rust-extractor &
+RUST_PID=$!
+
 # Start KiwiAPI (FastAPI + uvicorn)
 echo "[start.sh] Starting KiwiAPI on 0.0.0.0:${PORT:-8000}..."
 cd /app
@@ -36,7 +41,7 @@ done
 BOT_PID=$!
 
 cleanup() {
-  kill "$BOT_PID" "$API_PID" 2>/dev/null || true
+  kill "$BOT_PID" "$API_PID" "$RUST_PID" 2>/dev/null || true
 }
 trap cleanup SIGTERM SIGINT
 
