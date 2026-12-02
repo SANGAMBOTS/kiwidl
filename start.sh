@@ -33,17 +33,22 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# Start KiwiBot with auto-restart in background
-(
-  cd /app/bot
-  while true; do
-    echo "[start.sh] Starting KiwiBot..."
-    python bot.py || true
-    echo "[start.sh] KiwiBot exited, restarting in 3s..."
-    sleep 3
-  done
-) &
-BOT_PID=$!
+# Start KiwiBot with auto-restart in background (set RUN_BOT=0 on API-only services)
+BOT_PID=""
+if [ "${RUN_BOT:-1}" = "1" ]; then
+  (
+    cd /app/bot
+    while true; do
+      echo "[start.sh] Starting KiwiBot..."
+      python bot.py || true
+      echo "[start.sh] KiwiBot exited, restarting in 3s..."
+      sleep 3
+    done
+  ) &
+  BOT_PID=$!
+else
+  echo "[start.sh] RUN_BOT=0, skipping KiwiBot (API-only mode)"
+fi
 
 cleanup() {
   kill "$BOT_PID" "$API_PID" "$RUST_PID" 2>/dev/null || true
