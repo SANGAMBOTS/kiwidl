@@ -27,6 +27,11 @@ struct ExtractReq {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct SearchReq {
+    query: String,
+}
+
 #[derive(Serialize)]
 struct FormatInfo {
     itag: i64,
@@ -209,11 +214,102 @@ async fn extract_handler(Json(req): Json<ExtractReq>) -> (StatusCode, Json<Extra
     )
 }
 
+fn find_first_video_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(vid) = map.get("videoId").and_then(|v| v.as_str()) {
+                if vid.len() == 11 {
+                    return Some(vid.to_string());
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = find_first_video_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_first_video_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+async fn search_handler(Json(req): Json<SearchReq>) -> (StatusCode, Json<ExtractResp>) {
+    let query = req.query.trim();
+    if query.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ExtractResp {
+                success: false,
+                engine: "rust-extractor",
+                title: None,
+                duration: None,
+                thumbnail: None,
+                best_video_url: None,
+                best_audio_url: None,
+                formats: vec![],
+                error: Some("Empty search query".to_string()),
+            }),
+        );
+    }
+
+    let body = json!({
+        "query": query,
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20240726.00.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+
+    if let Ok(resp) = HTTP
+        .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+    {
+        if let Ok(data) = resp.json::<Value>().await {
+            if let Some(vid) = find_first_video_id(&data) {
+                if let Ok(extracted) = extract_youtube(&vid).await {
+                    return (StatusCode::OK, Json(extracted));
+                }
+            }
+        }
+    }
+
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(ExtractResp {
+            success: false,
+            engine: "rust-extractor",
+            title: None,
+            duration: None,
+            thumbnail: None,
+            best_video_url: None,
+            best_audio_url: None,
+            formats: vec![],
+            error: Some("YouTube Innertube search failed".to_string()),
+        }),
+    )
+}
+
 #[tokio::main]
 async fn main() {
     let app = Router::new()
         .route("/health", get(health))
-        .route("/extract", post(extract_handler));
+        .route("/extract", post(extract_handler))
+        .route("/search", post(search_handler));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 8001));
     println!("[rust-extractor] Listening on http://{}", addr);

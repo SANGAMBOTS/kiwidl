@@ -983,8 +983,44 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as yuki_err:
                 logger.warning(f"Yuki API failed, falling back to yt-dlp: {yuki_err}")
 
-        # 2. Fallback to built-in yt-dlp (ytsearch1:) if Yuki failed
-        if not audio_bytes:
+        # 2. Fallback to Rust Extractor (Innertube IOS/ANDROID high quality)
+        if not audio_bytes and not tmp_file:
+            try:
+                await status_msg.edit_text(
+                    f"⚡ *{sc('Fetching via Rust Extractor...')}*",
+                    parse_mode=constants.ParseMode.MARKDOWN,
+                )
+                async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+                    r_resp = await client.post(
+                        "http://127.0.0.1:8001/search",
+                        json={"query": query},
+                    )
+                    if r_resp.status_code == 200:
+                        rdata = r_resp.json()
+                        best_audio_url = rdata.get("best_audio_url")
+                        if rdata.get("success") and best_audio_url:
+                            title = rdata.get("title") or title
+                            raw_path = TEMP_DIR / f"rust_{int(time.time())}.m4a"
+                            mp3_path = TEMP_DIR / f"rust_{int(time.time())}.mp3"
+                            dl_resp = await client.get(best_audio_url)
+                            if dl_resp.status_code == 200 and len(dl_resp.content) > 10_000:
+                                raw_path.write_bytes(dl_resp.content)
+                                import asyncio
+                                import subprocess
+                                conv = await asyncio.to_thread(
+                                    subprocess.run,
+                                    ["ffmpeg", "-y", "-i", str(raw_path), "-vn", "-ab", "192k", str(mp3_path)],
+                                    capture_output=True,
+                                    timeout=60,
+                                )
+                                raw_path.unlink(missing_ok=True)
+                                if conv.returncode == 0 and mp3_path.exists() and mp3_path.stat().st_size > 10_000:
+                                    tmp_file = mp3_path
+            except Exception as rust_err:
+                logger.warning(f"Rust extractor failed, falling back to yt-dlp: {rust_err}")
+
+        # 3. Last fallback to built-in yt-dlp (ytsearch1:)
+        if not audio_bytes and not tmp_file:
             await status_msg.edit_text(
                 f"🔍 *{sc('Fetching via backup provider...')}*",
                 parse_mode=constants.ParseMode.MARKDOWN,
@@ -996,6 +1032,7 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             cmd = [
                 "yt-dlp",
                 f"ytsearch1:{query}",
+                "--extractor-args", "youtube:player_client=ios,android",
                 "-x",
                 "--audio-format", "mp3",
                 "--audio-quality", "0",
