@@ -911,95 +911,124 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if not YUKI_API_KEY:
-        await update.message.reply_text(
-            f"❌ *{sc('Yuki Music API key is not configured.')}*",
-            parse_mode=constants.ParseMode.MARKDOWN,
-        )
-        return
-
-    status_msg = await update.message.reply_text(
-        f"🎵 *{sc('Searching for')}* `{query}`...",
-        parse_mode=constants.ParseMode.MARKDOWN,
-    )
-
     tmp_file = None
     try:
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            # 1. Search track (primary + failover)
-            data = None
-            last_search_err = None
-            for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
-                try:
-                    search_resp = await client.get(
-                        f"{base}/api/search",
-                        params={"q": query, "key": YUKI_API_KEY},
-                    )
-                    search_resp.raise_for_status()
-                    data = search_resp.json()
-                    break
-                except Exception as err:
-                    last_search_err = err
-                    continue
+        audio_bytes = None
+        title = query
+        artist = "KiwiAPI"
+        video_id = None
 
-            if data is None:
-                raise last_search_err
+        # 1. Try Yuki Music API (if key configured)
+        if YUKI_API_KEY:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=60.0,
+                    follow_redirects=True,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                ) as client:
+                    data = None
+                    for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                        try:
+                            search_resp = await client.get(
+                                f"{base}/api/search",
+                                params={"q": query, "key": YUKI_API_KEY},
+                                headers={"Accept": "application/json"},
+                            )
+                            search_resp.raise_for_status()
+                            data = search_resp.json()
+                            break
+                        except Exception:
+                            continue
 
-            # Support both list and dict response shapes
-            results = data if isinstance(data, list) else (data.get("results") or data.get("data") or data.get("items") or [])
-            if not results:
-                await status_msg.edit_text(
-                    f"❌ *{sc('No song found for')}* `{query}`",
-                    parse_mode=constants.ParseMode.MARKDOWN,
-                )
-                return
+                    if data is not None:
+                        results = data if isinstance(data, list) else (
+                            data.get("results") or data.get("tracks") or data.get("items") or data.get("data") or []
+                        )
+                        if results:
+                            track = results[0]
+                            video_id = track.get("video_id") or track.get("id") or track.get("videoId")
+                            title = track.get("title") or query
+                            artist = track.get("artist") or track.get("artists_text") or track.get("channel") or "KiwiAPI"
+                            if isinstance(artist, list):
+                                artist = ", ".join(str(a) for a in artist)
 
-            track = results[0]
-            video_id = track.get("video_id") or track.get("id") or track.get("videoId")
-            title = track.get("title") or query
-            artist = track.get("artist") or track.get("artists") or track.get("channel") or "KiwiAPI"
-            if isinstance(artist, list):
-                artist = ", ".join(str(a) for a in artist)
+                            if video_id:
+                                await status_msg.edit_text(
+                                    f"⬇️ *{sc('Downloading')}* `{title}`...",
+                                    parse_mode=constants.ParseMode.MARKDOWN,
+                                )
+                                for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
+                                    try:
+                                        stream_resp = await client.get(
+                                            f"{base}/stream/{video_id}",
+                                            params={"key": YUKI_API_KEY, "type": "audio"},
+                                            headers={"Accept": "*/*"},
+                                        )
+                                        ct = stream_resp.headers.get("content-type", "").lower()
+                                        if (
+                                            stream_resp.status_code == 200
+                                            and len(stream_resp.content) > 10_000
+                                            and "text/html" not in ct
+                                            and "application/json" not in ct
+                                        ):
+                                            audio_bytes = stream_resp.content
+                                            break
+                                    except Exception:
+                                        continue
+            except Exception as yuki_err:
+                logger.warning(f"Yuki API failed, falling back to yt-dlp: {yuki_err}")
 
-            if not video_id:
-                await status_msg.edit_text(f"❌ *{sc('Could not resolve track ID.')}*", parse_mode=constants.ParseMode.MARKDOWN)
-                return
-
+        # 2. Fallback to built-in yt-dlp (ytsearch1:) if Yuki failed
+        if not audio_bytes:
             await status_msg.edit_text(
-                f"⬇️ *{sc('Downloading')}* `{title}`...",
+                f"🔍 *{sc('Fetching via backup provider...')}*",
                 parse_mode=constants.ParseMode.MARKDOWN,
             )
+            import asyncio
+            import subprocess
 
-            # 2. Stream audio with primary + failover
-            audio_bytes = None
-            for base in ("https://music.yukiapi.site", "https://play.yukiapi.site"):
-                try:
-                    stream_resp = await client.get(
-                        f"{base}/stream/{video_id}",
-                        params={"key": YUKI_API_KEY, "type": "audio"},
-                    )
-                    if stream_resp.status_code == 200 and stream_resp.content:
-                        audio_bytes = stream_resp.content
+            out_tpl = str(TEMP_DIR / f"ytdl_{int(time.time())}_%(id)s.%(ext)s")
+            cmd = [
+                "yt-dlp",
+                f"ytsearch1:{query}",
+                "-x",
+                "--audio-format", "mp3",
+                "--audio-quality", "0",
+                "--no-playlist",
+                "-o", out_tpl,
+            ]
+            cookies_path = Path(os.getenv("COOKIES_FILE", "/app/cookies.txt"))
+            if cookies_path.exists():
+                cmd.extend(["--cookies", str(cookies_path)])
+
+            proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=120)
+            if proc.returncode == 0:
+                matches = sorted(TEMP_DIR.glob(f"ytdl_*"), key=lambda p: p.stat().st_mtime, reverse=True)
+                for m in matches:
+                    if m.suffix.lower() in (".mp3", ".m4a", ".opus", ".webm") and m.stat().st_size > 10_000:
+                        tmp_file = m
                         break
-                except Exception:
-                    continue
 
-            if not audio_bytes:
-                await status_msg.edit_text(f"❌ *{sc('Failed to download audio stream.')}*", parse_mode=constants.ParseMode.MARKDOWN)
-                return
-
-            tmp_file = TEMP_DIR / f"yuki_{video_id}_{int(time.time())}.mp3"
+        if audio_bytes and not tmp_file:
+            tmp_file = TEMP_DIR / f"yuki_{video_id or int(time.time())}.mp3"
             tmp_file.write_bytes(audio_bytes)
 
-            with open(tmp_file, "rb") as f:
-                await update.message.reply_audio(
-                    audio=f,
-                    title=str(title)[:64],
-                    performer=str(artist)[:64],
-                    caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{BOT_USERNAME}_",
-                    parse_mode=constants.ParseMode.MARKDOWN,
-                )
-            await status_msg.delete()
+        if not tmp_file or not tmp_file.exists():
+            await status_msg.edit_text(
+                f"❌ *{sc('No matching song found or all providers failed.')}*",
+                parse_mode=constants.ParseMode.MARKDOWN,
+            )
+            return
+
+        with open(tmp_file, "rb") as f:
+            await update.message.reply_audio(
+                audio=f,
+                title=str(title)[:64],
+                performer=str(artist)[:64],
+                caption=f"🎵 *{title}*\n👤 {artist}\n\n⚡ _via @{BOT_USERNAME}_",
+                parse_mode=constants.ParseMode.MARKDOWN,
+            )
+        await status_msg.delete()
 
     except httpx.HTTPStatusError as e:
         logger.error(f"/song HTTP error {e.response.status_code}: {e.response.text[:300]}")
