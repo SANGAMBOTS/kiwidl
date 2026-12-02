@@ -1,4 +1,4 @@
-FROM rust:1.83-slim AS rust-builder
+FROM rust:slim AS rust-builder
 WORKDIR /build
 COPY rust-extractor/Cargo.toml ./Cargo.toml
 COPY rust-extractor/src ./src
