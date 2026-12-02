@@ -329,6 +329,8 @@ def format_duration(seconds: Optional[float]) -> str:
 def find_cookies_file() -> Optional[Path]:
     cookie_paths = [
         Path(os.getenv("COOKIES_FILE", "/opt/kiwiapi/cookies.txt")),
+        Path("/etc/secrets/cookies.txt"),
+        Path("/app/cookies.txt"),
         Path("cookies.txt"),
         Path(__file__).resolve().parent / "cookies.txt",
         Path(__file__).resolve().parent.parent / "cookies.txt",

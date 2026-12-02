@@ -72,6 +72,7 @@ async fn extract_youtube(video_id: &str) -> Result<ExtractResp, String> {
     let clients = [
         ("IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"),
         ("ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip"),
+        ("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36"),
     ];
 
     for (client_name, client_ver, ua) in clients {
