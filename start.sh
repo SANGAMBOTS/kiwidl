@@ -18,6 +18,11 @@ echo "[start.sh] Starting rust-extractor on 127.0.0.1:8001..."
 /usr/local/bin/rust-extractor &
 RUST_PID=$!
 
+# Start Go Instagram Extractor microservice on 127.0.0.1:8002
+echo "[start.sh] Starting ig-extractor on 127.0.0.1:8002..."
+/usr/local/bin/ig-extractor &
+IG_PID=$!
+
 # Start KiwiAPI (FastAPI + uvicorn)
 echo "[start.sh] Starting KiwiAPI on 0.0.0.0:${PORT:-8000}..."
 cd /app
@@ -51,7 +56,7 @@ else
 fi
 
 cleanup() {
-  kill "$BOT_PID" "$API_PID" "$RUST_PID" 2>/dev/null || true
+  kill "$BOT_PID" "$API_PID" "$RUST_PID" "$IG_PID" 2>/dev/null || true
 }
 trap cleanup SIGTERM SIGINT
 

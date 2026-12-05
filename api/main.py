@@ -450,6 +450,33 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
         if m:
             ig_shortcode = m.group(1)
 
+    # Primary Instagram Reels/Posts extractor: cookie-free Go ig-extractor (AnayaReels)
+    if ig_shortcode:
+        try:
+            def _ig_extract():
+                req = urllib.request.Request(
+                    "http://127.0.0.1:8002/extract",
+                    data=json.dumps({"url": url}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            ig_data = await loop.run_in_executor(None, _ig_extract)
+            if ig_data.get("success") and ig_data.get("video_url"):
+                return {
+                    "title": (ig_data.get("title") or f"Reel by {ig_data.get('author') or 'instagram'}")[:60],
+                    "author": ig_data.get("author") or "instagram",
+                    "duration": "",
+                    "thumbnail": ig_data.get("thumbnail") or "",
+                    "video": [{"label": "HD MP4 (No Watermark)", "size": "Original"}],
+                    "audio": [{"label": "MP3 320 kbps", "size": "High Quality"}],
+                    "images": [],
+                }
+        except Exception as ig_err:
+            logger.warning(f"Go ig-extractor /info fallback: {ig_err}")
+
     # For Instagram photo/carousel posts, fetch directly from Instagram API
     if ig_shortcode:
         ig_item = await loop.run_in_executor(None, fetch_instagram_media_info_direct, ig_shortcode, cp)
@@ -721,6 +748,46 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
         m = re.search(r"/(?:p|reel|tv|stories)/([A-Za-z0-9_-]+)", url)
         if m:
             ig_shortcode = m.group(1)
+
+    # Primary Instagram Reels downloader: cookie-free Go ig-extractor (AnayaReels)
+    if ig_shortcode and media_type in ("video", "audio"):
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:8002/extract",
+                data=json.dumps({"url": url}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                ig_data = json.loads(resp.read().decode("utf-8"))
+
+            if ig_data.get("success") and ig_data.get("video_url"):
+                raw_vid = job_dir / f"ig_{ig_shortcode}.mp4"
+                req_v = urllib.request.Request(ig_data["video_url"], headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req_v, timeout=120) as r_v, open(raw_vid, "wb") as f_v:
+                    shutil.copyfileobj(r_v, f_v)
+
+                if raw_vid.exists() and raw_vid.stat().st_size > 10_000:
+                    if media_type == "audio":
+                        out_mp3 = job_dir / f"ig_{ig_shortcode}.mp3"
+                        conv = subprocess.run(
+                            ["ffmpeg", "-y", "-i", str(raw_vid), "-vn", "-ab", "320k", str(out_mp3)],
+                            capture_output=True,
+                            timeout=120,
+                        )
+                        raw_vid.unlink(missing_ok=True)
+                        if conv.returncode == 0 and out_mp3.exists() and out_mp3.stat().st_size > 10_000:
+                            jobs[job_id]["status"] = "done"
+                            jobs[job_id]["file_path"] = str(out_mp3)
+                            jobs[job_id]["filename"] = out_mp3.name
+                            return
+                    else:
+                        jobs[job_id]["status"] = "done"
+                        jobs[job_id]["file_path"] = str(raw_vid)
+                        jobs[job_id]["filename"] = raw_vid.name
+                        return
+        except Exception as ig_err:
+            logger.warning(f"Go ig-extractor download fallback for job {job_id}: {ig_err}")
 
     if ig_shortcode:
         ig_item = fetch_instagram_media_info_direct(ig_shortcode, cp)
