@@ -2,6 +2,18 @@
 set -euo pipefail
 
 export PYTHONUNBUFFERED=1
+# Normalise once before uvicorn and the bot inherit the environment.
+RUN_BOT="$(python - <<'PY'
+import os
+flag = os.getenv("RUN_BOT", "1").strip()
+if len(flag) >= 2 and flag[0] == flag[-1] and flag[0] in ("'", '"'):
+    flag = flag[1:-1].strip()
+print(flag if flag in ("0", "1") else "invalid")
+PY
+)"
+export RUN_BOT
+echo "[start.sh] RUN_BOT=$RUN_BOT"
+
 export TMP_DIR="${TMP_DIR:-/tmp/kiwiapi}"
 export TEMP_DIR="${TEMP_DIR:-/tmp/kiwibot}"
 export COOKIES_FILE="${COOKIES_FILE:-/app/cookies.txt}"
@@ -52,7 +64,7 @@ if [ "${RUN_BOT:-1}" = "1" ]; then
   ) &
   BOT_PID=$!
 else
-  echo "[start.sh] RUN_BOT=0, skipping KiwiBot (API-only mode)"
+  echo "[start.sh] Skipping KiwiBot. Set RUN_BOT to 1 on the bot service to enable it."
 fi
 
 cleanup() {

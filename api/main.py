@@ -439,7 +439,7 @@ def root(request: Request):
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     now = time.time()
-    bot = "disabled"
+    bot = "disabled" if os.getenv("RUN_BOT") == "0" else "invalid_config"
     if os.getenv("RUN_BOT", "1") == "1":
         marker = Path(os.getenv("TEMP_DIR", "/tmp/kiwibot")) / ".bot-ready"
         try:
