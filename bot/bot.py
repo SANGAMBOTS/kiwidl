@@ -13,6 +13,11 @@ from language import LANG, QUALITY, links, platform, tr, interval
 
 TOOLS={"song":"recognize_audio","anime":"identify_anime","transcript":"get_transcript"}
 ADMIN=set("dashboard ping stats groups addsudo rmsudo listsudo ban unban setlogger unsetlogger broadcast maintenance errors limit force support updates stopcast".split())
+ALIASES={"admin":"dashboard","sudo":"listsudo","sudoers":"listsudo","gc":"groups","delsudo":"rmsudo","audio":"song","tr":"transcript","extract":"audio"}
+COMMANDS = ADMIN | set(ALIASES) | set(TOOLS) | {
+    "start", "help", "settings", "cancel", "botstatus", "trim", "file"
+}
+
 
 class Kiwi(Panel,Delivery):
     def __init__(self,directory=DATA_DIR):
@@ -268,6 +273,11 @@ class Kiwi(Panel,Delivery):
         first,arg=(parts+["",""])[:2]
         cmd,_,target=first[1:].partition("@") if text.startswith("/") else ("","","")
         cmd=cmd.lower()
+        # Ignore unrelated commands before prompts, throttling and URL extraction.
+        if text.startswith("/") and cmd not in COMMANDS:
+            return
+        if cmd=="botstatus" and chat<0:
+            return
         if target and target.lower()!=self.bot.username.lower():
             return
         if not cb and m.sender_chat is not None and chat<0 and cmd in ("setlogger","unsetlogger"):
@@ -355,7 +365,7 @@ class Kiwi(Panel,Delivery):
             return
         if cb:
             return await self.action(m,u,op,key,value)
-        cmd={"admin":"dashboard","sudo":"listsudo","sudoers":"listsudo","gc":"groups","delsudo":"rmsudo","audio":"song","tr":"transcript","extract":"audio"}.get(cmd,cmd)
+        cmd=ALIASES.get(cmd,cmd)
         if cmd:
             self.prompts.pop(uid,None)
         if cmd in ADMIN:

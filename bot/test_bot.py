@@ -324,3 +324,30 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("-100123",self.m.reply_text.await_args.args[0])
             k.store.set("logger","")
             self.assertFalse(k.logger_id())
+
+    async def test_group_command_routing(self):
+        k=self.k
+        m=AsyncMock(chat_id=-77,sender_chat=None,caption=None)
+        m.chat.title="Test group"
+        m.reply_to_message.text="https://youtu.be/example"
+        update=Obj(message=m,effective_message=m,effective_user=Obj(id=42,is_bot=False),callback_query=None)
+        k.queue=AsyncMock()
+        k.prompts[42]=("trim:test",9999999999,-77)
+        for text in ("/play", "/id", "/play https://youtu.be/example", "/song@MusicBot test",
+                     "/start@OtherBot", "/ban@GroupHelp 42", "/botstatus", "/unknown@Kiwi"):
+            m.text=text
+            await k.handle(update,None)
+        m.reply_text.assert_not_awaited()
+        k.queue.assert_not_awaited()
+        self.assertNotIn(42,k.rate)
+        self.assertIn(42,k.prompts)
+        k.prompts.clear()
+        m.text="/help@Kiwi"
+        await k.handle(update,None)
+        m.reply_text.assert_awaited_once()
+        m.text="/extract"
+        await k.handle(update,None)
+        self.assertEqual(k.queue.await_args.args[3],"audio")
+        m.text="https://youtu.be/example"
+        await k.handle(update,None)
+        self.assertEqual(k.queue.await_count,2)
