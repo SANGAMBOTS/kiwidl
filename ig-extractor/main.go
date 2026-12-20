@@ -14,6 +14,7 @@ type extractReq struct {
 }
 
 type extractResp struct {
+	Album        []map[string]any         `json:"album,omitempty"`
 	Versions     []instagram.VideoVersion `json:"video_versions,omitempty"`
 	Success      bool                     `json:"success"`
 	VideoURL     string                   `json:"video_url,omitempty"`
@@ -52,15 +53,29 @@ func main() {
 			_ = json.NewEncoder(w).Encode(extractResp{Success: false, Error: errMsg})
 			return
 		}
+		var album []map[string]any
+		if len(media.Items) > 1 {
+			for _, item := range media.Items {
+				if item.Type == instagram.MediaVideo {
+					album = append(album, map[string]any{"video_url": item.URL, "video_versions": item.Versions, "video_dash_manifest": item.DashManifest, "width": item.Width, "height": item.Height})
+				} else if item.Type == instagram.MediaPhoto {
+					album = append(album, map[string]any{"photo": item.URL})
+				}
+			}
+		}
 		vid, ok := media.PrimaryVideo()
+		if !ok && len(album) > 0 {
+			_ = json.NewEncoder(w).Encode(extractResp{Success: true, Album: album})
+			return
+		}
 		if !ok || vid.URL == "" {
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(extractResp{Success: false, Error: "no video found"})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(extractResp{
-			Success:  true,
-			Versions: vid.Versions,
+			Success: true,
+			Album:   album, Versions: vid.Versions,
 			VideoURL: vid.URL,
 			Width:    vid.Width, Height: vid.Height, DashManifest: vid.DashManifest,
 			Thumbnail: vid.ThumbURL,

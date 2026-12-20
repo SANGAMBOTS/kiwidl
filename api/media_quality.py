@@ -1,7 +1,11 @@
 """Selection and local stream-copy muxing for downloaded media."""
 import json
 import re
-import shutil
+from contextvars import copy_context
+if __package__:
+    from . import transfer
+else:
+    import transfer
 import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -96,6 +100,7 @@ class MissingAudio(ValueError):
 
 
 def mux(video, audio, dest):
+    transfer.phase("Merging")
     v = probe(video)
     if "video" not in v:
         raise ValueError("No video stream")
@@ -122,7 +127,7 @@ def mux(video, audio, dest):
 def fetch(url, path):
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=150) as response, path.open("wb") as out:
-        shutil.copyfileobj(response, out)
+        transfer.copy(response, out, str(path))
         if response.headers.get("Content-Length") and out.tell() != int(response.headers["Content-Length"]):
             raise ValueError("Incomplete stream")
 
@@ -132,9 +137,15 @@ def download_pair(pair, dest):
     v = dest.with_suffix(".video.tmp")
     a = dest.with_suffix(".audio.tmp")
     try:
+        transfer.phase("Downloading")
+        tracker = transfer.current.get()
+        if tracker:
+            tracker.report(str(v),0,None)
+            if audio:
+                tracker.report(str(a),0,None)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(fetch, video["url"], v)
-            second = pool.submit(fetch, audio["url"], a) if audio else None
+            first = pool.submit(copy_context().run, fetch, video["url"], v)
+            second = pool.submit(copy_context().run, fetch, audio["url"], a) if audio else None
             first.result()
             if second:
                 try:

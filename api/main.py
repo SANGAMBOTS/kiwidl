@@ -12,8 +12,9 @@ import uuid
 import zipfile
 
 if __package__:
-    from . import media_quality as media
+    from . import media_quality as media, transfer
 else:
+    import transfer
     import media_quality as media
 
 # Crucial: strip PM2 IPC variable so child processes (like Deno JS challenge solver) don't crash
@@ -319,6 +320,7 @@ class DownloadRequest(BaseModel):
     url: str
     type: str  # "video", "audio", "image"
     quality: str = "best"
+    album: bool = False
 
 
 def format_duration(seconds: Optional[float]) -> str:
@@ -725,6 +727,47 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
 
 
 def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
+    job = jobs[job_id]
+    tracker = job.setdefault("transfer", transfer.Transfer())
+    token = transfer.current.set(tracker)
+    try:
+        tracker.check()
+        _download(job_id, url, media_type, quality)
+    except transfer.Cancelled:
+        job["status"] = "cancelled"
+    except Exception as exc:
+        logger.warning("Job %s failed (%s)", job_id, type(exc).__name__)
+        job.update(status="failed", error="Download failed")
+    finally:
+        transfer.current.reset(token)
+        if tracker.cancel.is_set():
+            job.update(status="cancelled", file_path=None, filename=None)
+        if job["status"] in ("failed", "cancelled"):
+            shutil.rmtree(TMP_DIR / job_id, ignore_errors=True)
+
+
+def _album(items, job_dir, quality):
+    """Bundle mixed Instagram slides in post order without publishing CDN URLs."""
+    dest = job_dir / "album.zip"
+    if not 1 <= len(items) <= 20:
+        raise ValueError("Invalid album size")
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_STORED) as archive:
+        for i, item in enumerate(items, 1):
+            transfer.phase(f"Slide {i}/{len(items)}")
+            if item.get("video_url") or item.get("video_versions"):
+                path = job_dir / f"{i:02d}.mp4"
+                media.download_pair(media.instagram_pair(item, quality), path)
+            else:
+                path = job_dir / f"{i:02d}.jpg"
+                candidates = item.get("image_versions2", {}).get("candidates", [])
+                src = item.get("photo") or max(candidates, key=lambda x: x.get("width",0)*x.get("height",0))["url"]
+                media.fetch(src, path)
+            archive.write(path, path.name)
+            path.unlink()
+    return dest
+
+
+def _download(job_id: str, url: str, media_type: str, quality: str):
     job_dir = TMP_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     jobs[job_id]["status"] = "running"
@@ -736,6 +779,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
     target = media.resolution(quality)
 
     def finish(path):
+        transfer.phase("Finalising")
         for _, other in candidates:
             if other != path:
                 other.unlink(missing_ok=True)
@@ -776,6 +820,9 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
             with urllib.request.urlopen(req, timeout=20) as resp:
                 ig_data = json.loads(resp.read().decode("utf-8"))
 
+            if jobs[job_id].get("album") and ig_data.get("album"):
+                finish(_album(ig_data["album"], job_dir, quality))
+                return
             if ig_data.get("success") and ig_data.get("video_url"):
                 if media_type == "video":
                     if consider(media.instagram_pair(ig_data, quality), f"ig_{ig_shortcode}.mp4"):
@@ -800,6 +847,9 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
     if ig_shortcode and not candidates:
         ig_item = fetch_instagram_media_info_direct(ig_shortcode, cp)
         if ig_item:
+            if jobs[job_id].get("album") and ig_item.get("carousel_media"):
+                finish(_album(ig_item["carousel_media"], job_dir, quality))
+                return
             if media_type == "video" and ig_item.get("video_versions"):
                 try:
                     if consider(media.instagram_pair(ig_item, quality), f"reel_{ig_shortcode}.mp4"):
@@ -818,7 +868,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                             out_file = job_dir / f"{clean_user}_{ig_shortcode}.jpg"
                             req_img = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
                             with urllib.request.urlopen(req_img, timeout=25) as resp, open(out_file, "wb") as f_out:
-                                shutil.copyfileobj(resp, f_out)
+                                transfer.copy(resp, f_out)
                             jobs[job_id]["status"] = "done"
                             jobs[job_id]["file_path"] = str(out_file)
                             jobs[job_id]["filename"] = out_file.name
@@ -833,7 +883,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                                 plate_file = job_dir / f"{clean_user}_{ig_shortcode}_plate_{idx:02d}.jpg"
                                 req_img = urllib.request.Request(c_url, headers={"User-Agent": "Mozilla/5.0"})
                                 with urllib.request.urlopen(req_img, timeout=25) as resp, open(plate_file, "wb") as f_out:
-                                    shutil.copyfileobj(resp, f_out)
+                                    transfer.copy(resp, f_out)
                                 downloaded_files.append(plate_file)
 
                         if downloaded_files:
@@ -870,7 +920,7 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                     raw_audio = job_dir / f"{safe_title}.m4a"
                     req_a = urllib.request.Request(rdata["best_audio_url"], headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req_a, timeout=120) as r_a, open(raw_audio, "wb") as f_a:
-                        shutil.copyfileobj(r_a, f_a)
+                        transfer.copy(r_a, f_a)
 
                     if "m4a" in quality.lower() and raw_audio.exists() and raw_audio.stat().st_size > 10_000:
                         jobs[job_id]["status"] = "done"
@@ -951,6 +1001,11 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
             "format": "best",
         })
 
+    transfer.phase("Downloading")
+    tracker = transfer.current.get()
+    if tracker:
+        ydl_opts["progress_hooks"] = [tracker.hook]
+        ydl_opts["postprocessor_hooks"] = [lambda _: tracker.phase("Processing")]
     logger.info("Starting fallback download for job %s", job_id)
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -1010,8 +1065,24 @@ async def start_download(
         "filename": None,
     }
 
+    cancel_key = uuid.uuid4().hex
+    jobs[job_id].update(transfer=transfer.Transfer(), cancel_key=cancel_key,
+                        album=payload.album and payload.type == "video")
     background_tasks.add_task(_run_download_task, job_id, payload.url, payload.type, payload.quality)
-    return {"id": job_id, "job_id": job_id}
+    return {"id": job_id, "job_id": job_id, "cancel_key":cancel_key}
+
+
+@app.post("/v1/jobs/{job_id}/cancel")
+async def cancel_download(job_id: str, key: str = Header("", alias="X-Cancel-Key"),
+                          authenticated: bool = Depends(verify_api_key)):
+    import secrets
+    job = jobs.get(job_id)
+    if not job or not key or not secrets.compare_digest(key.encode(), job.get("cancel_key","").encode()):
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] in ("queued","running"):
+        job["transfer"].cancel.set()
+        job["status"] = "cancelled"
+    return {"status":job["status"]}
 
 
 @app.get("/v1/jobs/{job_id}")
@@ -1019,7 +1090,14 @@ async def get_job_status(job_id: str, authenticated: bool = Depends(verify_api_k
     job = jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return {"status": job["status"], "error": job.get("error")}
+    tracker = job.get("transfer")
+    result = tracker.snapshot() if tracker else {}
+    if job.get("file_path") and job["status"] == "done":
+        path=Path(job["file_path"])
+        if path.is_file():
+            result.update(size_bytes=path.stat().st_size, extension=path.suffix.lower())
+    result.update(status="cancelled" if tracker and tracker.cancel.is_set() else job["status"], error=job.get("error"))
+    return result
 
 
 def _delete_file_after_delay(file_path: str, job_id: str, delay_seconds: int = 600):
@@ -1054,7 +1132,7 @@ def _delete_file_after_delay(file_path: str, job_id: str, delay_seconds: int = 6
 @app.head("/v1/files/{job_id}")
 async def get_job_file(job_id: str):
     job = jobs.get(job_id)
-    if not job or job.get("status") != "done":
+    if not job or job.get("status") != "done" or (job.get("transfer") and job["transfer"].cancel.is_set()):
         raise HTTPException(status_code=404, detail="File not ready or job not found")
 
     file_path = job.get("file_path")
