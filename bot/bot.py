@@ -3,7 +3,7 @@ from contextlib import suppress
 from language import styled_button as B
 from telegram import InlineKeyboardMarkup as K
 from telegram.ext import ApplicationBuilder, CallbackQueryHandler, MessageHandler, filters, ChatMemberHandler
-from telegram.error import TelegramError
+from telegram.error import Conflict, TelegramError
 from api_client import KiwiApiClient
 from config import BOT_TOKEN, DATA_DIR, TEMP_DIR
 from panel import Panel, privileged, owner, activity, clean_label
@@ -26,6 +26,8 @@ class Kiwi(Panel,Delivery):
         self.rate={}
         self.cast=None
         self.started=time.monotonic()
+        self.last_conflict=None
+        self.conflict_alert=None
         self.slots=asyncio.Semaphore(3)
 
     async def start(self,app):
@@ -273,6 +275,9 @@ class Kiwi(Panel,Delivery):
         if not actor or actor.is_bot:
             return
         uid=actor.id
+        if self.last_conflict is not None and time.monotonic()-self.last_conflict>=30:
+            self.last_conflict=None
+            self.log("Updates received again",detail="Telegram delivered a new update after the polling conflict.")
         if str(chat)==self.logger_id() and cmd not in ("setlogger","unsetlogger"):
             return
         if chat!=uid and not (cmd or cb or links(text) or uid in self.prompts):
@@ -297,7 +302,12 @@ class Kiwi(Panel,Delivery):
         if cmd=="botstatus" and chat==uid:
             import panel
             access="Owner" if owner(uid) else "Not owner" if panel.OWNER_ID>0 else "OWNER_ID missing or invalid"
-            return await m.reply_text(f"Kiwi Downloader ? logger-v2\nYour Telegram ID: {uid}\nAccess: {access}")
+            status=f"Kiwi Downloader | Your Telegram ID: {uid}\nAccess: {access}"
+            if owner(uid):
+                status+=f"\nLogger: {self.logger_status()}\nPending logs: {self.events.qsize()}"
+                if self.last_conflict is not None:
+                    status+=f"\nLast polling conflict: {int(time.monotonic()-self.last_conflict)}s ago"
+            return await m.reply_text(status)
         if cmd in ("setlogger","unsetlogger") and owner(uid):
             return await self.panel(m,u,cmd)
         if not privileged(u):
@@ -403,6 +413,16 @@ class Kiwi(Panel,Delivery):
             self.log("Bot membership",0,chat.id,update.my_chat_member.new_chat_member.status)
 
     async def error(self,update,context):
+        if isinstance(context.error,Conflict):
+            now=self.last_conflict=time.monotonic()
+            if self.conflict_alert is None or now-self.conflict_alert>=300:
+                self.conflict_alert=now
+                reason=("Webhook enabled. Check webhook configuration." if "webhook" in str(context.error).lower()
+                        else "Another poller may be active. Check for duplicate bot services or a deployment overlap.")
+                print("Telegram polling conflict. "+reason,flush=True)
+                self.store.error("Telegram polling conflict")
+                self.log("Telegram polling conflict",detail=reason)
+            return
         name=type(context.error).__name__
         print(f"Telegram update failed: {name}",flush=True)
         self.store.error(name)

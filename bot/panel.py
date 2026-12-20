@@ -31,7 +31,16 @@ def privileged(u):
 
 class Panel:
     def logger_id(self):
-        return self.store.get("logger", os.getenv("LOGGER_GROUP_ID",""))
+        return self.store.get("logger", os.getenv("LOGGER_GROUP_ID","")).strip().strip(chr(34)+chr(39)).strip()
+
+    def logger_status(self):
+        target=self.logger_id()
+        if not target:
+            return "OFF - send /setlogger in your private staff group"
+        if not re.fullmatch(r"-[1-9][0-9]*",target):
+            return "Invalid group ID - check LOGGER_GROUP_ID"
+        source="SQLite" if self.store.get("logger") else "LOGGER_GROUP_ID"
+        return f"{target} ({source})"
 
     def log(self,event,uid=0,chat=0,detail=""):
         target=self.logger_id()

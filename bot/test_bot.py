@@ -303,3 +303,24 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         from delivery import audio_labels
         self.assertEqual(audio_labels(None,"attachment; filename*=utf-8''My%20Track.mp3",".mp3"),("My Track","My Track.mp3"))
         self.assertEqual(audio_labels(None,"",".mp3"),("Audio","Audio.mp3"))
+
+    async def test_conflict_and_logger_status(self):
+        from telegram.error import Conflict
+        k=self.k
+        with patch.dict("os.environ",{"LOGGER_GROUP_ID":" -100123 "}):
+            self.assertEqual(k.logger_id(),"-100123")
+            ctx=Obj(error=Conflict("private exception text"))
+            await k.error(None,ctx)
+            await k.error(None,ctx)
+            self.assertEqual(k.events.qsize(),1)
+            self.assertNotIn("private exception text",k.events.get_nowait()[1])
+            self.m.text="/botstatus"
+            update=Obj(message=self.m,effective_message=self.m,effective_user=Obj(id=1,is_bot=False),callback_query=None)
+            with patch("panel.OWNER_ID",1):
+                await k.handle(update,None)
+                self.assertIn("-100123",self.m.reply_text.await_args.args[0])
+            with patch("panel.OWNER_ID",2):
+                await k.handle(update,None)
+                self.assertNotIn("-100123",self.m.reply_text.await_args.args[0])
+            k.store.set("logger","")
+            self.assertFalse(k.logger_id())
