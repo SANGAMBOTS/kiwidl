@@ -29,19 +29,50 @@ class Kiwi(Panel,Delivery):
 
     async def start(self,app):
         self.bot=app.bot
+        self.health_server=None
+        self.last_ok=None
+        if os.getenv("BOT_HTTP_ENABLED")=="1":
+            port=int(os.getenv("PORT","8080"))
+            self.health_server=await asyncio.start_server(
+                lambda r,w: self.health(app,r,w), "0.0.0.0", port, limit=8192)
+            print(f"Worker health listening on port {port} at /v1/health",flush=True)
         self.worker=asyncio.create_task(self.logger_worker())
         self.log("Bot online")
         self.monitor=asyncio.create_task(self.heartbeat(app))
+
+    async def health(self,app,reader,writer):
+        try:
+            raw=await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"),5)
+            method,path,_=raw.split(b"\r\n",1)[0].split()
+            if path.partition(b"?")[0] not in (b"/v1/health",b"/health"):
+                status,body="404 Not Found",b"{}"
+            elif method not in (b"GET",b"HEAD"):
+                status,body="405 Method Not Allowed",b"{}"
+            elif (app.running and app.updater.running and self.last_ok is not None
+                  and time.monotonic()-self.last_ok<90):
+                status,body="200 OK",b'{"status":"ok"}'
+            else:
+                status,body="503 Service Unavailable",b'{"status":"not_ready"}'
+            headers=(f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+                     f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
+                     "Connection: close\r\n\r\n")
+            writer.write(headers.encode()+(b"" if method==b"HEAD" else body))
+            await writer.drain()
+        except (TimeoutError,ConnectionError,ValueError,asyncio.IncompleteReadError,asyncio.LimitOverrunError):
+            pass
+        finally:
+            writer.close()
 
     async def heartbeat(self,app):
         while True:
             if app.running and app.updater.running:
                 try:
                     await self.bot.get_me()
+                    self.last_ok=time.monotonic()
                     (TEMP_DIR / ".bot-ready").touch()
                 except (TelegramError,OSError) as e:
                     self.store.error(type(e).__name__)
-            await asyncio.sleep(30)
+            await asyncio.sleep(30 if self.last_ok is not None else 2)
 
     async def search_song(self,query):
         proc=await asyncio.create_subprocess_exec(
@@ -61,6 +92,9 @@ class Kiwi(Panel,Delivery):
                 await proc.wait()
 
     async def stop(self,app):
+        if self.health_server:
+            self.health_server.close()
+            await self.health_server.wait_closed()
         self.monitor.cancel()
         await asyncio.gather(self.monitor,return_exceptions=True)
         (TEMP_DIR / ".bot-ready").unlink(missing_ok=True)

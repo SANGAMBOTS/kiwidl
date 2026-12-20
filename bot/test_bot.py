@@ -158,3 +158,23 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.k.bot.send_document.return_value=Obj(message_id=1,document=Obj(file_id="doc"))
         self.assertEqual(await self.k.deliver(self.s),"document")
         self.k.bot.send_video.assert_not_awaited()
+
+    async def test_worker_health(self):
+        import time
+        app=Obj(running=True,updater=Obj(running=True))
+        k=self.k
+        k.last_ok=None
+        async with await asyncio.start_server(lambda r,w:k.health(app,r,w),"127.0.0.1",0) as server:
+            port=server.sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",trust_env=False) as c:
+                self.assertEqual((await c.get("/v1/health")).status_code,503)
+                k.last_ok=time.monotonic()
+                self.assertEqual((await c.get("/v1/health")).json(),{"status":"ok"})
+                self.assertEqual((await c.head("/v1/health")).status_code,200)
+                self.assertEqual((await c.get("/other")).status_code,404)
+                self.assertEqual((await c.post("/health")).status_code,405)
+                app.updater.running=False
+                self.assertEqual((await c.get("/health")).status_code,503)
+                app.updater.running=True
+                k.last_ok-=100
+                self.assertEqual((await c.get("/v1/health")).status_code,503)
