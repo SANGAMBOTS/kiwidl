@@ -273,3 +273,33 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(target,"-99")
                 self.assertIn("Bot Alive",text)
                 self.assertIn("@Kiwi",text)
+
+    async def test_audio_title(self):
+        k=self.k
+        s=self.s
+        s.update(kind="audio",q="mp3",reuse=("xyz",dict(extension=".mp3",size_bytes=4)))
+        old=k.store.cache_key(k.bot.id,s["url"],"mp3",["media","audio"],None)
+        k.store.remember(old,"old-kiwi","audio")
+        k.api.get_media_info=AsyncMock(return_value={"title":"Dilnashin | Slowed / Reverb"})
+        k.bot.send_audio.return_value=Obj(message_id=1,audio=Obj(file_id="named"))
+        self.assertEqual(await k.deliver(s),"audio")
+        args=k.bot.send_audio.await_args.kwargs
+        self.assertEqual(args["title"],"Dilnashin | Slowed / Reverb")
+        self.assertEqual(args["filename"],"Dilnashin - Slowed - Reverb.mp3")
+        self.assertEqual(await k.deliver(s),"cache")
+        self.assertEqual(k.bot.send_audio.await_args.args[1],"named")
+        k.api.get_media_info.assert_awaited_once()
+        s["mode"]="file"
+        k.bot.send_document.return_value=Obj(message_id=2,document=Obj(file_id="file"))
+        await k.deliver(s)
+        self.assertEqual(k.bot.send_document.await_args.kwargs["filename"],args["filename"])
+        for call in [*k.bot.send_audio.await_args_list,k.bot.send_document.await_args]:
+            rows=call.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual([[b.callback_data for b in row] for row in rows],
+                             [["file:abc","delete:abc"]])
+            self.assertEqual([b.style for b in rows[0]],["success","danger"])
+
+    def test_audio_fallback(self):
+        from delivery import audio_labels
+        self.assertEqual(audio_labels(None,"attachment; filename*=utf-8''My%20Track.mp3",".mp3"),("My Track","My Track.mp3"))
+        self.assertEqual(audio_labels(None,"",".mp3"),("Audio","Audio.mp3"))

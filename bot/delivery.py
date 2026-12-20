@@ -1,5 +1,8 @@
 import asyncio, tempfile, zipfile, shutil
 from pathlib import Path
+from email.message import Message
+import re
+import unicodedata
 from contextlib import ExitStack, suppress
 from language import styled_button as B
 from telegram import InlineKeyboardMarkup as K, InputMediaVideo, InputMediaPhoto, InputFile
@@ -9,6 +12,19 @@ from language import tr, progress, platform
 
 LIMIT=45*1024**2
 MAX=1024**3
+
+def audio_labels(title, disposition, ext):
+    header=Message()
+    header["Content-Disposition"]=disposition
+    original=Path(header.get_filename() or "").stem
+    if not title or title in ("YouTube Video","kiwi","kiwi_media"):
+        title=original if original not in ("kiwi","kiwi_media") else ""
+    title=" ".join("".join(c for c in title if unicodedata.category(c)!="Cf").split())
+    title="".join(c for c in title if c.isprintable())[:128].strip() or "Audio"
+    stem=re.sub(r'[\\/:*?"<>|]+', " - ", title)
+    stem=" ".join(stem.split()).encode("utf8")[:200].decode("utf8","ignore").strip(" .-")
+    return title,(stem or "Audio")+ext
+
 
 def button(s,name):
     return B(tr(s['u'],name),callback_data=name+':'+s['key'])
@@ -88,10 +104,22 @@ class Delivery:
     async def deliver(self,s):
         u=s["u"]
         mode=s["mode"]
-        key=self.store.cache_key(self.bot.id,s["url"],s["q"],[mode,s["kind"]],s["span"])
-        controls=K([[button(s,a),button(s,b)] for a,b in [("audio","song"),("anime","transcript"),("file","delete")]]+[[button(s,"trim")]])
+        variant=[mode,s["kind"]]
+        if s["kind"]=="audio":
+            variant.append("video-title-v1")
+        key=self.store.cache_key(self.bot.id,s["url"],s["q"],variant,s["span"])
+        title=filename=None
+        rows = [("file", "delete")]
+        if s["kind"] != "audio":
+            rows = [("audio", "song"), ("anime", "transcript"), *rows, ("trim",)]
+        controls = K([[button(s, action) for action in row] for row in rows])
         async def send(media,file):
-            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=controls,write_timeout=180)
+            options={}
+            if filename:
+                options["filename"]=filename
+                if media=="audio":
+                    options["title"]=title
+            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=controls,write_timeout=180,**options)
             s["ids"].append(msg.message_id)
             return msg
         cached=self.store.cached(key)
@@ -123,6 +151,7 @@ class Delivery:
             client=await self.api.get_client()
             async with client.stream("GET",(await self.api.get_base_url())+"/v1/files/"+jid,headers=self.api.headers) as r:
                 r.raise_for_status()
+                disposition=r.headers.get("content-disposition","")
                 with path.open("wb") as out:
                     async for chunk in r.aiter_bytes(262144):
                         if out.tell()+len(chunk)>MAX:
@@ -130,6 +159,13 @@ class Delivery:
                         out.write(chunk)
             if not path.stat().st_size or (size and path.stat().st_size!=size):
                 raise ValueError()
+            if s["kind"]=="audio":
+                source_title=info.get("title")
+                if not source_title:
+                    with suppress(TimeoutError):
+                        metadata=await asyncio.wait_for(self.api.get_media_info(s["url"]),8)
+                        source_title=(metadata or {}).get("title")
+                title,filename=audio_labels(source_title,disposition,ext)
             if s["span"]:
                 path=await clip(path,*s["span"])
                 ext=".mp4"
@@ -141,7 +177,7 @@ class Delivery:
                 with path.open("rb") as f:
                     n=1
                     while part:=f.read(LIMIT):
-                        msg=await self.bot.send_document(s["chat"],part,filename=f"{path.name}.{n:03}",write_timeout=180)
+                        msg=await self.bot.send_document(s["chat"],part,filename=f"{filename or path.name}.{n:03}",write_timeout=180)
                         s["ids"].append(msg.message_id)
                         n+=1
             else:
