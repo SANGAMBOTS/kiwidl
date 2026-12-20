@@ -1,6 +1,21 @@
 """Localized student controls and status messages."""
 from urllib.parse import urlsplit
 import re
+from telegram import InlineKeyboardButton
+
+
+def styled_button(text, *, url=None, callback_data=None, style=None):
+    action = (callback_data or "").split(":")
+    name = action[1] if action[0]=="admin" else action[0]
+    if style is None:
+        if name in {"cancel","delete","ban","rmsudo","stopcast"}:
+            style = "danger"
+        elif name in {"file","retry","split","confirm","addsudo","unban"} or text.startswith("\u2713"):
+            style = "success"
+        else:
+            style = "primary"
+    return InlineKeyboardButton(text, url=url, callback_data=callback_data, style=style)
+
 
 QUALITY = ("auto","360p","480p","720p","1080p","2K","4K")
 LANG = {"en":"English","hi":"हिन्दी","mix":"Hinglish"}

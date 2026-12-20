@@ -1,7 +1,8 @@
 import asyncio, tempfile, zipfile, shutil
 from pathlib import Path
 from contextlib import ExitStack, suppress
-from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, InputMediaVideo, InputMediaPhoto, InputFile
+from language import styled_button as B
+from telegram import InlineKeyboardMarkup as K, InputMediaVideo, InputMediaPhoto, InputFile
 from telegram.error import TelegramError, BadRequest
 from config import TEMP_DIR
 from language import tr, progress, platform
@@ -96,7 +97,9 @@ class Delivery:
         cached=self.store.cached(key)
         if cached:
             try:
-                await send(cached[1],cached[0])
+                msg=await send(cached[1],cached[0])
+                obj=msg.photo[-1] if cached[1]=="photo" else getattr(msg,cached[1])
+                s["size"]=getattr(obj,"file_size",None)
                 return "cache"
             except BadRequest:
                 pass
@@ -104,12 +107,12 @@ class Delivery:
         ext=info.get("extension") or (".mp3" if s["kind"]=="audio" else ".mp4")
         if ext not in (".mp4",".webm",".zip",".mp3",".m4a",".png",".jpg",".jpeg",".webp",".mov",".mkv"):
             raise ValueError()
-        size=info.get("size_bytes",0)
+        size=s["size"]=info.get("size_bytes",0)
         if size>MAX or (size>LIMIT and mode!="split" and not s["span"] and not (ext==".zip" and mode=="media")):
             if s["span"]:
                 raise ValueError()
             s["reuse"]=(jid,info)
-            rows=[[B(tr(u,"direct"),url=self.api.base_url+"/v1/files/"+jid)]]
+            rows=[[B(tr(u,"direct"),style="success",url=self.api.base_url+"/v1/files/"+jid)]]
             if size<=MAX:
                 rows.append([button(s,"split")])
             rows.append([button(s,"delete")])
@@ -130,6 +133,7 @@ class Delivery:
             if s["span"]:
                 path=await clip(path,*s["span"])
                 ext=".mp4"
+            s["size"]=path.stat().st_size
             await self.status(s,tr(u,"upload"))
             if ext==".zip" and mode=="media":
                 await self.album(s,path)

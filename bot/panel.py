@@ -1,8 +1,22 @@
 import asyncio, os, time, re
 from contextlib import suppress
 from datetime import datetime
+from contextvars import ContextVar
+import unicodedata
+
+activity = ContextVar("activity", default=None)
+
+
+def clean_label(value):
+    if not isinstance(value, str):
+        return ""
+    safe = "".join(c for c in value if not unicodedata.category(c).startswith("C"))
+    safe = re.sub(r"(?i)(?:https?://|www\.|t\.me/)\S+", "[link]", safe)
+    return " ".join(safe.split())[:48]
+
 import psutil
-from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
+from language import styled_button as B
+from telegram import InlineKeyboardMarkup as K
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from config import OWNER_ID
 from storage import IST
@@ -23,7 +37,21 @@ class Panel:
         target=self.logger_id()
         if not re.fullmatch(r"-\d+",target):
             return
-        body=f"🥝 {event}\nUser · {uid or 'system'}    Chat · {chat or '—'}\n{detail[:160]}"
+        ctx=activity.get()
+        lines=[f"🥝 {event}",datetime.now(IST).strftime("%d %b %Y · %H:%M:%S IST")]
+        if uid:
+            label=str(uid)
+            if ctx and ctx[0]==uid:
+                label=" · ".join(x for x in (ctx[1],ctx[2],label) if x)
+            lines.append("User · "+label)
+        if chat:
+            room="Private" if chat==uid else "Group"
+            if ctx and ctx[3]==chat and ctx[4]:
+                room=ctx[4]
+            lines.append(f"Chat · {room} · {chat}")
+        if detail:
+            lines.append(str(detail)[:260])
+        body="\n".join(lines)[:600]
         if self.events.full():
             self.store.error("Logger queue full")
         else:
@@ -32,18 +60,18 @@ class Panel:
     async def logger_worker(self):
         while True:
             batch=[await self.events.get()]
-            while len(batch)<10 and not self.events.empty():
+            while len(batch)<3 and not self.events.empty():
                 batch.append(self.events.get_nowait())
             try:
                 target=self.logger_id()
                 body="\n\n".join(t for dest,t in batch if dest==target)
                 if body:
                     try:
-                        await self.bot.send_message(int(target),body,disable_notification=True)
+                        await self.bot.send_message(int(target),body,disable_notification=True,disable_web_page_preview=True)
                     except RetryAfter as e:
                         await asyncio.sleep(float(e.retry_after)+1)
                         if self.logger_id()==target:
-                            await self.bot.send_message(int(target),body,disable_notification=True)
+                            await self.bot.send_message(int(target),body,disable_notification=True,disable_web_page_preview=True)
             except Exception as e:
                 self.store.error("Logger "+type(e).__name__)
             finally:
@@ -77,16 +105,18 @@ class Panel:
     async def panel(self,m,u,op="dashboard",arg="",edit=False):
         uid=u["id"]
         chat=m.chat_id
-        if not privileged(u):
-            return
         if op in ("setlogger","unsetlogger"):
+            if OWNER_ID<=0:
+                return await m.reply_text("Bot owner is not configured. Set numeric OWNER_ID on the bot service.")
             if not owner(uid):
-                return
+                return await m.reply_text("Bot owner only. Send /botstatus privately to check your account.")
             if op=="setlogger" and m.chat.type not in ("group","supergroup"):
                 return await m.reply_text("Run /setlogger inside your private logger group.")
             await m.reply_text("🥝 Activity logging enabled here." if op=="setlogger" else "Logging disabled.")
             self.store.set("logger",chat if op=="setlogger" else "")
             self.log("Logger configured",uid,chat)
+            return
+        if not privileged(u):
             return
         if chat!=uid:
             return await m.reply_text("Open /admin in private chat.")

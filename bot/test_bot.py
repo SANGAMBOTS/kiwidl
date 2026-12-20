@@ -178,3 +178,75 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 app.updater.running=True
                 k.last_ok-=100
                 self.assertEqual((await c.get("/v1/health")).status_code,503)
+
+    async def test_logger_command(self):
+        k=self.k
+        m=AsyncMock(chat_id=-20,sender_chat=None,text="/setlogger@Kiwi")
+        m.chat.type="supergroup"
+        m.chat.title="Staff"
+        update=Obj(message=m,effective_message=m,effective_user=Obj(id=1,is_bot=False),callback_query=None)
+        with patch("panel.OWNER_ID",0):
+            await k.handle(update,None)
+            self.assertIn("OWNER_ID",m.reply_text.await_args.args[0])
+        with patch("panel.OWNER_ID",2):
+            await k.handle(update,None)
+            self.assertIn("owner only",m.reply_text.await_args.args[0])
+        self.assertFalse(k.store.get("logger"))
+        with patch("panel.OWNER_ID",1):
+            m.sender_chat=Obj(id=-20)
+            update.effective_user.is_bot=True
+            await k.handle(update,None)
+            self.assertIn("personal account",m.reply_text.await_args.args[0])
+            self.assertFalse(k.store.get("logger"))
+            m.sender_chat=None
+            update.effective_user.is_bot=False
+            await k.handle(update,None)
+            self.assertEqual(k.logger_id(),"-20")
+            m.text="/unsetlogger"
+            await k.handle(update,None)
+            self.assertFalse(k.logger_id())
+            m.chat_id=1
+            m.text="/botstatus"
+            await k.handle(update,None)
+            self.assertIn("Access: Owner",m.reply_text.await_args.args[0])
+
+    async def test_native_button_styles(self):
+        from delivery import button
+        from language import styled_button
+        for action,style in (("delete","danger"),("cancel","danger"),("file","success"),("song","primary")):
+            payload=button(self.s,action).to_dict()
+            self.assertEqual(payload["style"],style)
+            self.assertEqual(payload["callback_data"],action+":abc")
+        self.assertEqual(styled_button("Ban",callback_data="admin:ban").style,"danger")
+        await self.k.menu(self.m,self.u,"settings")
+        keyboard=self.m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(keyboard[0][0].style,"success")
+        self.assertEqual(keyboard[0][1].style,"primary")
+
+    async def test_detailed_activity(self):
+        k=self.k
+        k.store.set("logger","-99")
+        async def deliver(s):
+            await asyncio.sleep(0)
+            s["size"]=2*1048576
+            return "cache"
+        k.deliver=deliver
+        async def send(uid):
+            m=AsyncMock(chat_id=uid,text="secret text https://instagram.com/p/private"+str(uid))
+            actor=Obj(id=uid,is_bot=False,full_name="User "+str(uid),username="person"+str(uid))
+            await k.handle(Obj(effective_message=m,message=m,effective_user=actor,callback_query=None),None)
+        await asyncio.gather(send(7),send(8))
+        await asyncio.gather(*k.tasks.values())
+        logs=[]
+        while not k.events.empty():
+            _,body=k.events.get_nowait()
+            logs.append(body)
+            self.assertNotIn("secret text",body)
+            self.assertNotIn("instagram.com",body)
+            self.assertIn("IST",body)
+            self.assertLessEqual(len(body),600)
+        for uid in (7,8):
+            completed=[x for x in logs if "Completed" in x and f"Private · {uid}" in x]
+            self.assertEqual(len(completed),1)
+            for label in (f"@person{uid}","2.00 MiB","cache","Elapsed","Instagram"):
+                self.assertIn(label,completed[0])

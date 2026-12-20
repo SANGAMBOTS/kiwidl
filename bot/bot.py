@@ -1,11 +1,12 @@
 import asyncio, logging, os, secrets, time
 from contextlib import suppress
-from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
+from language import styled_button as B
+from telegram import InlineKeyboardMarkup as K
 from telegram.ext import ApplicationBuilder, CallbackQueryHandler, MessageHandler, filters, ChatMemberHandler
 from telegram.error import TelegramError
 from api_client import KiwiApiClient
 from config import BOT_TOKEN, DATA_DIR, TEMP_DIR
-from panel import Panel, privileged, owner
+from panel import Panel, privileged, owner, activity, clean_label
 from delivery import Delivery, button
 from storage import Store
 from language import LANG, QUALITY, links, platform, tr, interval
@@ -37,6 +38,7 @@ class Kiwi(Panel,Delivery):
                 lambda r,w: self.health(app,r,w), "0.0.0.0", port, limit=8192)
             print(f"Worker health listening on port {port} at /v1/health",flush=True)
         self.worker=asyncio.create_task(self.logger_worker())
+        print(f"Kiwi Downloader logger-v2 started @{self.bot.username}",flush=True)
         self.log("Bot online")
         self.monitor=asyncio.create_task(self.heartbeat(app))
 
@@ -126,11 +128,11 @@ class Kiwi(Panel,Delivery):
         if page=="settings":
             text=tr(u,"settings")+" · "+tr(u,"quality")
             qs=[B(("✓ " if u["quality"]==q else "")+q,callback_data=f"menu:{u['id']}:q{q}") for q in QUALITY]
-            rows=[qs[:4],qs[4:],[B(tr(u,"original")+(" ✓" if u["original"] else " ✕"),callback_data=f"menu:{u['id']}:toggle")],
+            rows=[qs[:4],qs[4:],[B(tr(u,"original")+(" ✓" if u["original"] else " ✕"),style="success" if u["original"] else "primary",callback_data=f"menu:{u['id']}:toggle")],
                   [B(("✓ " if u["lang"]==k else "")+v,callback_data=f"menu:{u['id']}:l{k}") for k,v in LANG.items()],[btn("back","home")]]
         else:
             text="🥝 <b>Kiwi Downloader</b>\n\n"+(tr(u,"guide")+"\n/trim 00:10 00:35 URL\n/extract /song /anime /transcript + URL\n/cancel" if page=="help" else tr(u,"intro")+"\n\nInstagram · YouTube · Pinterest · TikTok\n\n🔗 "+tr(u,"send"))
-            rows=[[btn("help"),btn("settings")],[B(tr(u,"add"),url=f"https://t.me/{self.bot.username}?startgroup=true"),contact("support","support")],[contact("news","updates")]]
+            rows=[[btn("help"),btn("settings")],[B(tr(u,"add"),style="success",url=f"https://t.me/{self.bot.username}?startgroup=true"),contact("support","support")],[contact("news","updates")]]
             if page=="help":
                 rows[0][0]=btn("back","home")
         await (m.edit_text if edit else m.reply_text)(text,parse_mode="HTML",reply_markup=K(rows))
@@ -154,8 +156,17 @@ class Kiwi(Panel,Delivery):
     async def run(self,s):
         u=s["u"]
         source=platform(s["url"])
+        started=time.monotonic()
         def record(event):
-            self.log(event,u["id"],s["chat"],source+" · "+s["kind"]+" · "+s["q"])
+            details=[f"{source} · {s['kind']} · {s['mode']}",
+                     f"Requested · {s['q']} · {u['lang']} · #{s['key'][:8]}"]
+            if s.get("span"):
+                details.append("Trim · %ss to %ss" % s["span"])
+            if s.get("size"):
+                details.append(f"Size · {s['size']/1048576:.2f} MiB")
+            elapsed=time.monotonic()-started
+            details.append(f"Elapsed · {elapsed:.1f}s · Sent {len(s['ids'])} · Active/queued {len(self.tasks)}")
+            self.log(event,u["id"],s["chat"],"\n".join(details))
         try:
             async with self.slots:
                 if s.get("query"):
@@ -222,22 +233,41 @@ class Kiwi(Panel,Delivery):
             await self.queue(m,u,s["url"],s["kind"],mode,s["span"],arg if op=="pick" and arg in QUALITY else s["q"],s.get("reuse") if op=="split" else None,query=s.get("query") if op=="retry" else None)
 
     async def handle(self,update,context):
+        actor=update.effective_user
+        m=update.effective_message
+        if not actor or not m:
+            return
+        username=clean_label(getattr(actor,"username",None))
+        token=activity.set((actor.id,clean_label(getattr(actor,"full_name",None)),
+                            "@"+username if username else "",m.chat_id,
+                            clean_label(getattr(m.chat,"title",None)) if m.chat_id<0 else "Private"))
+        try:
+            return await self.route(update,context)
+        finally:
+            activity.reset(token)
+
+    async def route(self,update,context):
         m=update.effective_message
         actor=update.effective_user
         cb=update.callback_query
-        if not m or not actor or actor.is_bot or (not cb and not update.message):
+        if not m or (not cb and not update.message):
             return
-        uid=actor.id
         chat=m.chat_id
         if cb:
             with suppress(TelegramError):
                 await cb.answer()
         text=(m.text or m.caption or "").strip() if not cb else ""
-        first,_,arg=text.partition(" ")
+        parts=text.split(maxsplit=1)
+        first,arg=(parts+["",""])[:2]
         cmd,_,target=first[1:].partition("@") if text.startswith("/") else ("","","")
         cmd=cmd.lower()
         if target and target.lower()!=self.bot.username.lower():
             return
+        if not cb and m.sender_chat is not None and chat<0 and cmd in ("setlogger","unsetlogger"):
+            return await m.reply_text("Send this command from your personal account. Anonymous admins and channels cannot configure logging.")
+        if not actor or actor.is_bot:
+            return
+        uid=actor.id
         if str(chat)==self.logger_id() and cmd not in ("setlogger","unsetlogger"):
             return
         if chat!=uid and not (cmd or cb or links(text) or uid in self.prompts):
@@ -259,6 +289,12 @@ class Kiwi(Panel,Delivery):
             return await m.reply_text(tr(u,"cancelled"))
         if op in ("cancel","delete"):
             return await self.action(m,u,op,key,value)
+        if cmd=="botstatus" and chat==uid:
+            import panel
+            access="Owner" if owner(uid) else "Not owner" if panel.OWNER_ID>0 else "OWNER_ID missing or invalid"
+            return await m.reply_text(f"Kiwi Downloader ? logger-v2\nYour Telegram ID: {uid}\nAccess: {access}")
+        if cmd in ("setlogger","unsetlogger") and owner(uid):
+            return await self.panel(m,u,cmd)
         if not privileged(u):
             if self.store.get("maintenance")=="1":
                 return await m.reply_text(tr(u,"maintenance"))
@@ -273,6 +309,8 @@ class Kiwi(Panel,Delivery):
                     await m.reply_text(tr(u,"limit"))
                 return
             self.rate[uid]=recent+[now]
+            if cmd in ("setlogger","unsetlogger"):
+                return await self.panel(m,u,cmd)
             channel=self.store.get("channel")
             if channel:
                 joined=False
@@ -280,7 +318,7 @@ class Kiwi(Panel,Delivery):
                     member=await self.bot.get_chat_member(channel,uid)
                     joined=member.status in ("member","administrator","creator")
                 if not joined:
-                    return await m.reply_text(tr(u,"join"),reply_markup=K([[B(tr(u,"join"),url="https://t.me/"+channel[1:]),B(tr(u,"again"),callback_data=f"menu:{uid}:home")]]))
+                    return await m.reply_text(tr(u,"join"),reply_markup=K([[B(tr(u,"join"),style="success",url="https://t.me/"+channel[1:]),B(tr(u,"again"),callback_data=f"menu:{uid}:home")]]))
         if op=="admin" and key in ADMIN | {"confirm","logger"}:
             return await self.panel(m,u,key,edit=True)
         if op=="menu":
@@ -294,7 +332,9 @@ class Kiwi(Panel,Delivery):
                 self.store.change(uid,"quality",value[1:])
             elif value.startswith("l") and value[1:] in LANG:
                 self.store.change(uid,"lang",value[1:])
-            self.log("Menu",uid,chat,value if value in ("help","settings","home") else "Preference")
+            saved=self.store.user(uid)
+            page=value if value in ("help","settings","home") else "Preference"
+            self.log("Menu · "+page,uid,chat,f"Language · {saved['lang']} · Quality · {saved['quality']} · File mode · {bool(saved['original'])}")
             return await self.menu(m,self.store.user(uid),value if value in ("home","help") else "settings",True)
         if cb and op not in set(TOOLS) | {"audio","file","split","retry","trim","pick"}:
             return
@@ -322,12 +362,12 @@ class Kiwi(Panel,Delivery):
                 return await m.reply_text(tr(u,"expired"))
             if action=="broadcast" and owner(uid) and chat==uid:
                 copy=await self.bot.copy_message(uid,uid,m.message_id)
-                confirm=await m.reply_text("Send this preview to all private users?",reply_markup=K([[B("Confirm",callback_data="admin:confirm"),B("Cancel",callback_data="admin:dashboard")]]))
+                confirm=await m.reply_text("Send this preview to all private users?",reply_markup=K([[B("Confirm",callback_data="admin:confirm"),B("Cancel",callback_data="admin:dashboard",style="danger")]]))
                 self.preview[uid]=(copy.message_id,confirm.message_id,now+300)
                 return
             return await self.panel(m,u,action,text)
         if cmd in ("start","settings","help"):
-            self.log("Command",uid,chat,cmd)
+            self.log("Command · /"+cmd,uid,chat,f"Language · {u['lang']} · Quality · {u['quality']} · File mode · {bool(u['original'])}")
             return await self.menu(m,u,cmd)
         urls=links(text)
         if not urls and first.split("@")[0].lower()=="/song" and arg.strip() and "://" not in arg:
@@ -347,7 +387,7 @@ class Kiwi(Panel,Delivery):
             except ValueError:
                 return await m.reply_text(tr(u,"trimhelp"))
         kind=cmd if cmd in TOOLS or cmd=="audio" else "video"
-        self.log("Queued",uid,chat,str(len(urls))+" · "+kind)
+        self.log("Request",uid,chat,f"{len(urls)} link(s) · {kind} · "+", ".join(dict.fromkeys(platform(url) for url in urls)))
         for url in urls:
             await self.queue(m,u,url,kind,"file" if cmd=="file" else None,span,u["quality"] if len(urls)>1 else None)
 
@@ -359,6 +399,7 @@ class Kiwi(Panel,Delivery):
 
     async def error(self,update,context):
         name=type(context.error).__name__
+        print(f"Telegram update failed: {name}",flush=True)
         self.store.error(name)
         self.log("Update failed",detail=name)
 
