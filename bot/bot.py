@@ -39,7 +39,6 @@ class Kiwi(Panel,Delivery):
             print(f"Worker health listening on port {port} at /v1/health",flush=True)
         self.worker=asyncio.create_task(self.logger_worker())
         print(f"Kiwi Downloader logger-v2 started @{self.bot.username}",flush=True)
-        self.log("Bot online")
         self.monitor=asyncio.create_task(self.heartbeat(app))
 
     async def health(self,app,reader,writer):
@@ -70,7 +69,13 @@ class Kiwi(Panel,Delivery):
             if app.running and app.updater.running:
                 try:
                     await self.bot.get_me()
+                    first_ready = self.last_ok is None
                     self.last_ok=time.monotonic()
+                    if first_ready:
+                        self.log("Bot Alive \U0001f7e2", detail=(
+                            f"@{self.bot.username} | Telegram connected\n"
+                            f"Polling active | Startup {self.last_ok-self.started:.1f}s"
+                        ))
                     (TEMP_DIR / ".bot-ready").touch()
                 except (TelegramError,OSError) as e:
                     self.store.error(type(e).__name__)

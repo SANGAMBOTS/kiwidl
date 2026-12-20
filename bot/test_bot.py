@@ -250,3 +250,26 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(completed),1)
             for label in (f"@person{uid}","2.00 MiB","cache","Elapsed","Instagram"):
                 self.assertIn(label,completed[0])
+
+    async def test_alive_once_after_telegram_ready(self):
+        from telegram.error import NetworkError
+        k=self.k
+        k.store.set("logger","-99")
+        app=Obj(running=True,updater=Obj(running=True))
+        with patch("bot.TEMP_DIR",self.root):
+            for _ in range(2):
+                k.last_ok=None
+                k.bot.get_me.side_effect=[NetworkError("offline"),True,True]
+                ticks=[]
+                async def tick(delay):
+                    ticks.append(k.events.qsize())
+                    if len(ticks)==3:
+                        raise asyncio.CancelledError()
+                with patch("bot.asyncio.sleep",tick):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await k.heartbeat(app)
+                self.assertEqual(ticks,[0,1,1])
+                target,text=k.events.get_nowait()
+                self.assertEqual(target,"-99")
+                self.assertIn("Bot Alive",text)
+                self.assertIn("@Kiwi",text)
