@@ -1,0 +1,154 @@
+import asyncio, tempfile, zipfile, shutil
+from pathlib import Path
+from contextlib import ExitStack, suppress
+from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, InputMediaVideo, InputMediaPhoto, InputFile
+from telegram.error import TelegramError, BadRequest
+from config import TEMP_DIR
+from language import tr, progress, platform
+
+LIMIT=45*1024**2
+MAX=1024**3
+
+def button(s,name):
+    return B(tr(s['u'],name),callback_data=name+':'+s['key'])
+
+async def clip(src,start,end):
+    out=src.with_name("clip.mp4")
+    proc=await asyncio.create_subprocess_exec("ffmpeg","-nostdin","-loglevel","error","-y","-ss",str(start),"-i",str(src),"-t",str(end-start),"-map","0:v:0","-map","0:a:0?","-c:v","libx264","-preset","veryfast","-crf","18","-threads","2","-c:a","aac","-movflags","+faststart",str(out))
+    try:
+        if await asyncio.wait_for(proc.wait(),300) or out.stat().st_size<1024:
+            raise ValueError()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    return out
+
+class Delivery:
+    async def status(self,s,text,rows=None):
+        with suppress(TelegramError):
+            await s['msg'].edit_text(text,reply_markup=K(rows or [[button(s,"cancel")]]))
+
+    async def job(self,s):
+        api=self.api
+        c=await api.get_client()
+        base=await api.get_base_url()
+        source=platform(s['url'])
+        r=await c.post(base+"/v1/download",headers=api.headers,json=dict(url=s['url'],type=s['kind'],quality=s['q'],album=not s["span"] and source=="Instagram" and "/p/" in s['url']))
+        r.raise_for_status()
+        data=r.json()
+        jid=data['id']
+        url=base+"/v1/jobs/"+jid
+        try:
+            async with asyncio.timeout(600):
+                while True:
+                    res=await c.get(url,headers=api.headers)
+                    res.raise_for_status()
+                    info=res.json()
+                    if info['status']=="done":
+                        return jid,info
+                    if info['status'] in ("failed","cancelled","error"):
+                        raise RuntimeError()
+                    await self.status(s,progress(s['u'],source,s['q'],info,s['kind']))
+                    await asyncio.sleep(2.5)
+        except (Exception,asyncio.CancelledError):
+            if data.get("cancel_key"):
+                with suppress(Exception):
+                    await c.post(url+"/cancel",headers={**api.headers,"X-Cancel-Key":data["cancel_key"]},timeout=5)
+            raise
+
+    async def album(self,s,path):
+        with zipfile.ZipFile(path) as z:
+            slides=z.infolist()
+            if not 1<=len(slides)<=20 or sum(i.file_size for i in slides)>MAX:
+                raise ValueError()
+            items=[]
+            for n,i in enumerate(slides):
+                ext=Path(i.filename).suffix.lower()
+                if ext not in (".jpg",".jpeg",".png",".mp4",".webp") or i.file_size>LIMIT:
+                    raise ValueError()
+                dest=path.with_name(str(n)+ext)
+                with z.open(i) as src,dest.open("wb") as out:
+                    shutil.copyfileobj(src,out)
+                items.append(dest)
+            for n in range(0,len(items),10):
+                with ExitStack() as stack:
+                    group=[]
+                    for p in items[n:n+10]:
+                        f=InputFile(stack.enter_context(p.open("rb")),filename=p.name,read_file_handle=False)
+                        group.append((InputMediaVideo if p.suffix==".mp4" else InputMediaPhoto)(f))
+                    if len(group)>1:
+                        msgs=await self.bot.send_media_group(s["chat"],group,write_timeout=180)
+                    else:
+                        method=self.bot.send_video if isinstance(group[0],InputMediaVideo) else self.bot.send_photo
+                        msgs=[await method(s["chat"],group[0].media,write_timeout=180)]
+                    s["ids"].extend(m.message_id for m in msgs)
+
+    async def deliver(self,s):
+        u=s["u"]
+        mode=s["mode"]
+        key=self.store.cache_key(self.bot.id,s["url"],s["q"],[mode,s["kind"]],s["span"])
+        controls=K([[button(s,a),button(s,b)] for a,b in [("audio","song"),("anime","transcript"),("file","delete")]]+[[button(s,"trim")]])
+        async def send(media,file):
+            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=controls,write_timeout=180)
+            s["ids"].append(msg.message_id)
+            return msg
+        cached=self.store.cached(key)
+        if cached:
+            try:
+                await send(cached[1],cached[0])
+                return "cache"
+            except BadRequest:
+                pass
+        jid,info=s.get("reuse") or await self.job(s)
+        ext=info.get("extension") or (".mp3" if s["kind"]=="audio" else ".mp4")
+        if ext not in (".mp4",".webm",".zip",".mp3",".m4a",".png",".jpg",".jpeg",".webp",".mov",".mkv"):
+            raise ValueError()
+        size=info.get("size_bytes",0)
+        if size>MAX or (size>LIMIT and mode!="split" and not s["span"] and not (ext==".zip" and mode=="media")):
+            if s["span"]:
+                raise ValueError()
+            s["reuse"]=(jid,info)
+            rows=[[B(tr(u,"direct"),url=self.api.base_url+"/v1/files/"+jid)]]
+            if size<=MAX:
+                rows.append([button(s,"split")])
+            rows.append([button(s,"delete")])
+            await self.status(s,tr(u,"large"),rows)
+            return "link"
+        with tempfile.TemporaryDirectory(dir=TEMP_DIR) as folder:
+            path=Path(folder)/("kiwi"+ext)
+            client=await self.api.get_client()
+            async with client.stream("GET",(await self.api.get_base_url())+"/v1/files/"+jid,headers=self.api.headers) as r:
+                r.raise_for_status()
+                with path.open("wb") as out:
+                    async for chunk in r.aiter_bytes(262144):
+                        if out.tell()+len(chunk)>MAX:
+                            raise ValueError()
+                        out.write(chunk)
+            if not path.stat().st_size or (size and path.stat().st_size!=size):
+                raise ValueError()
+            if s["span"]:
+                path=await clip(path,*s["span"])
+                ext=".mp4"
+            await self.status(s,tr(u,"upload"))
+            if ext==".zip" and mode=="media":
+                await self.album(s,path)
+            elif path.stat().st_size>LIMIT:
+                with path.open("rb") as f:
+                    n=1
+                    while part:=f.read(LIMIT):
+                        msg=await self.bot.send_document(s["chat"],part,filename=f"{path.name}.{n:03}",write_timeout=180)
+                        s["ids"].append(msg.message_id)
+                        n+=1
+            else:
+                media="document" if mode=="file" else "photo" if ext in (".jpg",".png",".jpeg") else s["kind"] if ext in (".mp4",".mp3",".m4a") else "document"
+                try:
+                    msg=await send(media,path)
+                except BadRequest:
+                    media="document"
+                    msg=await send(media,path)
+                obj=msg.photo[-1] if media=="photo" else getattr(msg,media)
+                self.store.remember(key,obj.file_id,media)
+                return media
+            await self.status(s,tr(u,"ready"),controls.inline_keyboard)
+            return "multi"

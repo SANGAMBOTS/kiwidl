@@ -1,94 +1,23 @@
-# 🥝 Kiwi Telegram Media Downloader Bot
+# Kiwi Downloader
 
-A high-performance Telegram bot that downloads high-definition videos from **Instagram Reels**, **Pinterest**, and **YouTube (Shorts & 4K/1080p Videos)**, with built-in **320 kbps MP3 Audio Extraction** and **Shazam Music Recognition**.
+Use Python 3.11+, FFmpeg and FFprobe on PATH. Deploy the updated KiwiDL API and Instagram extractor first. Run one bot polling instance. Its SQLite data folder needs persistent storage.
 
-Powered by the **KiwiAPI** backend (`https://api.kiwiapi.net`).
+1. Install dependencies with `python -m pip install -r requirements.txt`.
+2. Copy `.env.example` to `.env` only on a fresh installation. Set BOT_TOKEN, numeric OWNER_ID, public HTTPS API_BASE and the matching API_KEY. Set INTERNAL_API_BASE to the same API or a trusted local instance. Both addresses must reach the same job store. Keep secrets, cookies, data and tmp private.
+3. Run `python -m unittest test_bot` for offline tests, then `python bot.py`.
+4. Add the bot to a private staff group with permission to send messages. From the owner account, send /setlogger there. The bot ignores other commands in that group except /unsetlogger. The saved destination overrides LOGGER_GROUP_ID. Use /unsetlogger to turn logging off. The logger batches activity, including numeric IDs, platform, requested quality and outcomes. Restrict group access and inform users. It excludes media, message bodies, URLs and keys. Events can be dropped on overload, restart or Telegram failure.
+5. Open /admin privately to set Support and Updates public usernames. Optional force join requires making the bot a channel administrator. Send off in the force join prompt to disable. Set OWNER_ID before enabling admin features. There is no public owner claim.
 
----
+## User controls
 
-## ✨ Features
+- /start, /help and /settings for language, preferred quality and document delivery. File mode avoids Telegram video compression. Source and backend availability determine actual quality.
+- Send up to five supported links at once. Single non-Shorts YouTube links prompt for quality in Auto. /file URL sends a document. Use /cancel to cancel jobs in this chat. The backend stops at the next cancellation checkpoint. A running external process may take longer.
+- /trim 00:10 00:35 URL selects start and end. Clips are re-encoded. /extract URL requests MP3. /audio and /song identify music. /anime and /transcript (alias /tr) use the configured API. These tools use the source link.
+- Instagram post albums are sent in groups of ten, up to twenty slides. File mode sends the ZIP. Single Telegram media IDs are cached for 24 hours. Button sessions expire after one hour or restart.
+- Above 45 MiB use the temporary direct link or choose binary splitting up to 1 GiB. Anyone with the link can access the file while available. Keep it private. Join parts in order, for example on Windows in Command Prompt use `copy /b kiwi.mp4.001+kiwi.mp4.002 joined.mp4`. Include all parts. Large trimmed clips split automatically. Individual album slides above the limit require file mode.
 
-- ⚡ **Auto-Download Shorts & Reels**: Send any Instagram Reel, Pinterest video, or YouTube Short to get instant master video.
-- 🎬 **YouTube Quality Selector**: For long YouTube videos, displays an interactive inline keyboard to select resolution (`🎬 1080p`, `🎬 720p`, `🎬 480p`, or `🎵 MP3`).
-- 💬 **Clean Telegram Video Formats**: Sent as native streamable video with custom caption:
-  ```text
-  ❤️ @YourBotUsername
-  ```
-- 👥 **Group Chat (GC) Support**: Add the bot to any group chat. When members post media links, the bot replies directly to the link without spamming normal conversation.
-- 🛡️ **Owner & Sudo Admin System**:
-  - `/ping` — Measures Telegram round-trip and backend API latency.
-  - `/stats` — Displays live CPU, RAM, Disk usage, total downloads, and active user/group counts.
-  - `/gc` — Displays group stats and recently active groups.
-  - `/addsudo <id>` & `/rmsudo <id>` — Allows the Owner to add or remove Sudo Admins.
-  - `/listsudo` — Displays the list of authorized Sudo Admins.
-- 🔘 **Interactive Inline Buttons under every video**:
-  - `[ 🎵 Extract Audio ]` — Instantly extracts 320 kbps MP3.
-  - `[ 🔍 Identify Song ]` — Identifies background music using the Shazam engine.
-  - `[ 🎌 Find Anime & Episode ]` — Identifies anime title, episode number, exact timestamp, and scene preview.
-- 📦 **Smart 50MB Handling**: Files under 50 MB are sent directly inside Telegram; larger videos provide a direct fast download link.
+## Staff
 
----
+The owner can manage sudo accounts, maintenance, force join, rate limits, contact links and broadcasts. Broadcasts require a preview and confirmation. Only private users known to this installation are targeted. Use Stop broadcast to stop scheduling further sends. Sudo accounts can view stats and health and moderate ordinary users. Activity counts use the last 24 hours and download days use IST. Direct links are excluded from successful delivery counts. Error history stores the latest 50 error types.
 
-## 🛠️ Project Structure
-
-```text
-D:\PC\bot\tg downloader\
-├── .env                 # Bot token, username & API configuration
-├── .env.example         # Environment template
-├── api_client.py        # Asynchronous client for KiwiAPI
-├── bot.py               # Main Telegram bot logic and handlers
-├── config.py            # Settings loader
-├── requirements.txt     # Python dependencies
-└── README.md            # Documentation
-```
-
----
-
-## 🚀 Setup & Running
-
-### 1. Get a Bot Token from Telegram
-1. Open Telegram and search for [`@BotFather`](https://t.me/BotFather).
-2. Send `/newbot` and follow the prompts to choose a name and username (e.g. `MyKiwiDownloaderBot`).
-3. Copy the HTTP API token provided by BotFather.
-
-### 2. Configure `.env`
-Open `D:\PC\bot\tg downloader\.env` and paste your bot token and bot username:
-```env
-BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
-BOT_USERNAME=MyKiwiDownloaderBot
-API_BASE=https://api.kiwiapi.net
-API_KEY=your_kiwiapi_key_here
-TEMP_DIR=./tmp
-```
-
-### 3. Install Dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Run the Bot
-```bash
-python bot.py
-```
-
----
-
-## 🌐 Deploying to VPS (24/7 with PM2)
-
-To run this bot 24/7 on your VPS server (`root@th-bkk05.altare.global`):
-
-1. Copy the folder to your VPS:
-   ```bash
-   scp -P 25254 -r "D:\PC\bot\tg downloader" root@th-bkk05.altare.global:/opt/kiwibot
-   ```
-2. On the VPS, start it under PM2:
-   ```bash
-   cd /opt/kiwibot
-   pm2 start bot.py --name kiwibot --interpreter /opt/kiwiapi/api/venv/bin/python
-   pm2 save
-   ```
-3. Check status:
-   ```bash
-   pm2 status kiwibot
-   pm2 logs kiwibot
-   ```
+Keep DATA_DIR backed up. Legacy JSON stats and sudo entries are imported on first start. Temporary media needs sufficient disk for three simultaneous jobs. Send only links you are allowed to download.

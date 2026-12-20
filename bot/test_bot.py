@@ -1,0 +1,160 @@
+import asyncio, tempfile, unittest, subprocess, zipfile, shutil
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+from types import SimpleNamespace as Obj
+import httpx
+from bot import Kiwi
+from language import links, interval, progress, tr, LANG, WORDS
+from delivery import clip, LIMIT
+
+class Tests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        k=self.k=Kiwi(self.root)
+        self.addCleanup(k.store.db.close)
+        k.bot=AsyncMock(id=90,username="Kiwi")
+        self.u=k.store.user(1,True)
+        self.m=AsyncMock(chat_id=1,message_id=40,text="/start")
+        self.s=dict(u=self.u,chat=1,url="https://youtu.be/example",key="abc",msg=self.m,ids=[],mode="media",q="720p",kind="video",span=None)
+        self.calls=[]
+        def request(req):
+            self.calls.append(req.url.path)
+            if req.url.path.endswith("download"):
+                return httpx.Response(200,json=dict(id="xyz",cancel_key="token"))
+            if req.url.path.endswith("cancel"):
+                assert req.headers["X-Cancel-Key"]=="token"
+                return httpx.Response(200)
+            if "jobs" in req.url.path:
+                return httpx.Response(200,json=dict(status=self.state,extension=".mp4",size_bytes=4))
+            return httpx.Response(200,content=b"test")
+        self.state="done"
+        k.api._active_base="https://example.org"
+        k.api._client=httpx.AsyncClient(transport=httpx.MockTransport(request))
+        self.addAsyncCleanup(k.api._client.aclose)
+
+    async def test_cache(self):
+        self.k.bot.send_video.return_value=Obj(message_id=1,video=Obj(file_id="cached"))
+        self.assertEqual(await self.k.deliver(self.s),"video")
+        n=len(self.calls)
+        self.assertEqual(await self.k.deliver(self.s),"cache")
+        self.assertEqual(len(self.calls),n)
+        self.assertEqual(self.k.bot.send_video.await_args.args[1],"cached")
+
+    async def test_cancel(self):
+        self.state="running"
+        with patch("delivery.asyncio.sleep",side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.k.job(self.s)
+        self.assertEqual(self.calls[-1],"/v1/jobs/xyz/cancel")
+
+    async def test_logger(self):
+        k=self.k
+        m=AsyncMock(chat_id=-20)
+        m.chat.type="supergroup"
+        with patch("panel.OWNER_ID",1):
+            await k.panel(m,dict(id=2,sudo=1),"setlogger")
+            self.assertFalse(k.store.get("logger"))
+            await k.panel(m,self.u,"setlogger")
+            self.assertEqual(k.logger_id(),"-20")
+            task=asyncio.create_task(k.logger_worker())
+            await asyncio.wait_for(k.events.join(),2)
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+            k.bot.send_message.assert_awaited_once()
+            await k.panel(m,self.u,"unsetlogger")
+            self.assertFalse(k.logger_id())
+            await k.panel(self.m,self.u)
+            self.m.reply_text.assert_awaited_once()
+
+    async def test_access(self):
+        self.k.sessions["abc"]=self.s
+        await self.k.action(self.m,dict(id=2,lang="en"),"delete","abc","")
+        self.k.bot.delete_message.assert_not_awaited()
+        with patch("panel.OWNER_ID",1):
+            await self.k.panel(self.m,self.u,"ban","2")
+            self.assertTrue(self.k.store.user(2)["banned"])
+            await self.k.panel(self.m,self.u,"unban","2")
+            self.assertFalse(self.k.store.user(2)["banned"])
+
+    async def test_large(self):
+        self.s["reuse"]=("xyz",dict(size_bytes=LIMIT+1,extension=".mp4"))
+        self.assertEqual(await self.k.deliver(self.s),"link")
+        self.assertFalse(self.calls)
+
+    async def test_album(self):
+        path=self.root/"slides.zip"
+        with zipfile.ZipFile(path,"w") as z:
+            z.writestr("01.jpg",b"photo")
+            z.writestr("02.mp4",b"video")
+        await self.k.album(self.s,path)
+        self.assertEqual([x.type for x in self.k.bot.send_media_group.await_args.args[1]],["photo","video"])
+
+    async def test_fail(self):
+        self.state="failed"
+        await self.k.run(self.s)
+        self.assertEqual(self.m.edit_text.await_args.args[0],tr(self.u,"failed"))
+        self.assertEqual(self.k.store.db.execute("SELECT count(*) FROM deliveries").fetchone()[0],0)
+
+    async def test_menu(self):
+        for lang in LANG:
+            u=dict(self.u,lang=lang)
+            for word in WORDS:
+                self.assertTrue(tr(u,word))
+            await self.k.menu(self.m,u)
+            await self.k.menu(self.m,u,"settings")
+            self.assertIn("80%",progress(u,"Instagram","720p",dict(downloaded_bytes=8,total_bytes=10)))
+            self.assertNotIn("%",progress(u,"Instagram","720p",dict(downloaded_bytes=8)))
+        self.assertEqual(len(links("https://youtube.com.fake.com https://youtu.be/test https://instagram.com/p/abc")),2)
+        self.assertEqual(interval("00:01 00:09"),(1,9))
+        with self.assertRaises(ValueError):
+            interval("10 1")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"needs ffmpeg")
+    async def test_clip(self):
+        p=self.root/"input.mp4"
+        subprocess.run(["ffmpeg","-loglevel","error","-f","lavfi","-i","color=blue:s=160x120:d=3",str(p)],check=True)
+        self.assertTrue((await clip(p,1,2)).exists())
+
+    async def test_router(self):
+        k=self.k
+        m=self.m
+        update=Obj(effective_message=m,message=m,effective_user=Obj(id=1,is_bot=False),callback_query=None)
+        await k.handle(update,None)
+        self.assertIn("Kiwi Downloader",m.reply_text.await_args.args[0])
+        update.callback_query=AsyncMock(data="menu:1:lhi")
+        await k.handle(update,None)
+        self.assertEqual(k.store.user(1)["lang"],"hi")
+        update.callback_query.data="menu:2:toggle"
+        await k.handle(update,None)
+        self.assertEqual(k.store.user(2)["original"],0)
+        update.callback_query=None
+        m.text="https://youtu.be/test https://instagram.com/p/test"
+        k.deliver=AsyncMock(return_value="video")
+        await k.handle(update,None)
+        await asyncio.gather(*k.tasks.values())
+        self.assertEqual(k.deliver.await_count,2)
+        self.assertIn("Instagram",k.store.summary())
+        with patch("panel.OWNER_ID",1):
+            m.text="/broadcast"
+            await k.handle(update,None)
+            m.text="Test only"
+            await k.handle(update,None)
+            self.assertIn(1,k.preview)
+            self.assertIsNone(k.cast)
+            m.text="/cancel"
+            await k.handle(update,None)
+            self.assertNotIn(1,k.preview)
+
+    async def test_split(self):
+        self.s["mode"]="split"
+        with patch("delivery.LIMIT",2):
+            self.assertEqual(await self.k.deliver(self.s),"multi")
+        self.assertEqual([x.args[1] for x in self.k.bot.send_document.await_args_list],[b"te",b"st"])
+
+    async def test_document(self):
+        self.s["mode"]="file"
+        self.k.bot.send_document.return_value=Obj(message_id=1,document=Obj(file_id="doc"))
+        self.assertEqual(await self.k.deliver(self.s),"document")
+        self.k.bot.send_video.assert_not_awaited()

@@ -438,7 +438,15 @@ def root(request: Request):
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "time": time.time()}
+    now = time.time()
+    bot = "disabled"
+    if os.getenv("RUN_BOT", "1") == "1":
+        marker = Path(os.getenv("TEMP_DIR", "/tmp/kiwibot")) / ".bot-ready"
+        try:
+            bot = "online" if now - marker.stat().st_mtime < 90 else "stale"
+        except OSError:
+            bot = "waiting"
+    return {"status": "ok", "time": now, "telegram_bot": bot}
 
 
 @app.post("/v1/info")
