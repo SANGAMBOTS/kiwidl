@@ -599,6 +599,14 @@ func parseMediaDict(obj map[string]any, fallbackCode string) *MediaResult {
 	return nil
 }
 
+func dashManifest(obj map[string]any) string {
+	if manifest := firstString(obj, "video_dash_manifest"); manifest != "" {
+		return manifest
+	}
+	nested, _ := obj["dash_info"].(map[string]any)
+	return firstString(nested, "video_dash_manifest")
+}
+
 func extractSingleModernMedia(obj map[string]any) (MediaItem, bool) {
 	thumb := bestCandidateURL(obj, "image_versions2", "candidates")
 	origW := intValue(obj["original_width"])
@@ -606,6 +614,16 @@ func extractSingleModernMedia(obj map[string]any) (MediaItem, bool) {
 
 	if rawVideos, ok := obj["video_versions"].([]any); ok && len(rawVideos) > 0 {
 		bestURL, w, h := pickBestVideoVersion(rawVideos)
+		versions := make([]VideoVersion, 0, len(rawVideos))
+		for _, raw := range rawVideos {
+			obj, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if u := firstString(obj, "url"); u != "" {
+				versions = append(versions, VideoVersion{URL: html.UnescapeString(u), Width: intValue(obj["width"]), Height: intValue(obj["height"]), Bitrate: intValue(obj["bitrate"])})
+			}
+		}
 		if bestURL != "" {
 			if w == 0 {
 				w = origW
@@ -614,11 +632,13 @@ func extractSingleModernMedia(obj map[string]any) (MediaItem, bool) {
 				h = origH
 			}
 			return MediaItem{
-				Type:     MediaVideo,
-				URL:      bestURL,
-				ThumbURL: thumb,
-				Width:    w,
-				Height:   h,
+				Type:         MediaVideo,
+				URL:          bestURL,
+				DashManifest: dashManifest(obj),
+				Versions:     versions,
+				ThumbURL:     thumb,
+				Width:        w,
+				Height:       h,
 			}, true
 		}
 	}
@@ -642,9 +662,10 @@ func extractSingleLegacyMedia(obj map[string]any) (MediaItem, bool) {
 
 	if videoURL != "" {
 		return MediaItem{
-			Type:     MediaVideo,
-			URL:      html.UnescapeString(videoURL),
-			ThumbURL: html.UnescapeString(displayURL),
+			Type:         MediaVideo,
+			URL:          html.UnescapeString(videoURL),
+			DashManifest: dashManifest(obj),
+			ThumbURL:     html.UnescapeString(displayURL),
 		}, true
 	}
 	if isVideo, ok := obj["is_video"].(bool); ok && !isVideo && displayURL != "" {

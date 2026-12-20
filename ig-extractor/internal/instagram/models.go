@@ -9,13 +9,22 @@ const (
 	MediaPhoto MediaType = "photo"
 )
 
+type VideoVersion struct {
+	URL     string `json:"url"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Bitrate int    `json:"bitrate"`
+}
+
 // MediaItem represents a downloadable video or photo slide from Instagram.
 type MediaItem struct {
-	Type     MediaType
-	URL      string
-	ThumbURL string
-	Width    int
-	Height   int
+	Type         MediaType
+	URL          string
+	ThumbURL     string
+	Width        int
+	Height       int
+	DashManifest string
+	Versions     []VideoVersion
 }
 
 // MediaResult holds resolved metadata and playable/downloadable items for a post or reel.

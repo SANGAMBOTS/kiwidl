@@ -209,7 +209,7 @@ async def process_media_url(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             status_msg=status_msg,
             url=url,
             cache_id=cache_id,
-            quality="1080p",
+            quality="best",
             title="Video",
         )
         return
@@ -269,7 +269,7 @@ async def process_media_url(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             status_msg=status_msg,
             url=url,
             cache_id=cache_id,
-            quality="1080p",
+            quality="best",
             title=title,
         )
     else:

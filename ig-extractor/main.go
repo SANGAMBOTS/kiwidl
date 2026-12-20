@@ -14,12 +14,16 @@ type extractReq struct {
 }
 
 type extractResp struct {
-	Success   bool   `json:"success"`
-	VideoURL  string `json:"video_url,omitempty"`
-	Thumbnail string `json:"thumbnail,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Author    string `json:"author,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Versions     []instagram.VideoVersion `json:"video_versions,omitempty"`
+	Success      bool                     `json:"success"`
+	VideoURL     string                   `json:"video_url,omitempty"`
+	Width        int                      `json:"width,omitempty"`
+	Height       int                      `json:"height,omitempty"`
+	DashManifest string                   `json:"video_dash_manifest,omitempty"`
+	Thumbnail    string                   `json:"thumbnail,omitempty"`
+	Title        string                   `json:"title,omitempty"`
+	Author       string                   `json:"author,omitempty"`
+	Error        string                   `json:"error,omitempty"`
 }
 
 func main() {
@@ -55,8 +59,10 @@ func main() {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(extractResp{
-			Success:   true,
-			VideoURL:  vid.URL,
+			Success:  true,
+			Versions: vid.Versions,
+			VideoURL: vid.URL,
+			Width:    vid.Width, Height: vid.Height, DashManifest: vid.DashManifest,
 			Thumbnail: vid.ThumbURL,
 			Title:     media.Caption,
 			Author:    media.AuthorUsername,

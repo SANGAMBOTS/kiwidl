@@ -11,6 +11,11 @@ import urllib.request
 import uuid
 import zipfile
 
+if __package__:
+    from . import media_quality as media
+else:
+    import media_quality as media
+
 # Crucial: strip PM2 IPC variable so child processes (like Deno JS challenge solver) don't crash
 os.environ.pop("NODE_CHANNEL_FD", None)
 from collections import defaultdict
@@ -313,7 +318,7 @@ class InfoRequest(BaseModel):
 class DownloadRequest(BaseModel):
     url: str
     type: str  # "video", "audio", "image"
-    quality: str
+    quality: str = "best"
 
 
 def format_duration(seconds: Optional[float]) -> str:
@@ -446,7 +451,7 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
     # Check for Instagram shortcode (post, reel, tv)
     ig_shortcode = None
     if "instagram.com" in url.lower() or "instagr.am" in url.lower():
-        m = re.search(r"/(?:p|reel|tv|stories)/([A-Za-z0-9_-]+)", url)
+        m = re.search(r"/(?:p|reels?|tv|stories)/([A-Za-z0-9_-]+)", url)
         if m:
             ig_shortcode = m.group(1)
 
@@ -470,7 +475,7 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
                     "author": ig_data.get("author") or "instagram",
                     "duration": "",
                     "thumbnail": ig_data.get("thumbnail") or "",
-                    "video": [{"label": "HD MP4 (No Watermark)", "size": "Original"}],
+                    "video": [{"label": "Best available MP4", "size": "Source quality"}],
                     "audio": [{"label": "MP3 320 kbps", "size": "High Quality"}],
                     "images": [],
                 }
@@ -568,9 +573,9 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
                 dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}" if dur_sec else ""
                 seen_q = set()
                 video_opts = []
-                for f in sorted(rdata["formats"], key=lambda x: x.get("bitrate", 0), reverse=True):
+                for f in sorted(rdata["formats"], key=media.rank, reverse=True):
                     if f.get("has_video"):
-                        q = f.get("quality", "HD")
+                        q = f"{media.dimensions(f)}p" if media.dimensions(f) else "Best available"
                         if q not in seen_q:
                             seen_q.add(q)
                             video_opts.append({"label": f"{q} MP4", "size": "High Quality"})
@@ -579,7 +584,7 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
                     "author": "YouTube",
                     "duration": dur_str,
                     "thumbnail": rdata.get("thumbnail") or "",
-                    "video": video_opts[:6] or [{"label": "1080p MP4", "size": "High Quality"}],
+                    "video": video_opts[:6] or [{"label": "Best available MP4", "size": "Source quality"}],
                     "audio": [
                         {"label": "MP3 320 kbps", "size": "High Quality"},
                         {"label": "M4A 256 kbps", "size": "Original Audio"},
@@ -675,27 +680,11 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
         entry = best_by_res[res]
         filesize = entry["size"]
         size_str = f"{round(filesize / (1024 * 1024), 1)} MB" if filesize else "High Bitrate"
-        if res >= 2160:
-            label = "4K (2160p) • Ultra HD"
-        elif res >= 1440:
-            label = "2K (1440p) • QHD"
-        elif res >= 1080:
-            label = "1080p • Full HD (Max Quality)"
-        elif res >= 720:
-            label = "720p • HD"
-        elif res >= 480:
-            label = "480p • SD"
-        else:
-            label = f"{res}p MP4"
+        label = f"{res}p MP4"
         video_options.append({"label": label, "size": size_str})
 
     if not video_options:
-        video_options = [
-            {"label": "4K (2160p) • Ultra HD", "size": "Ultra HD"},
-            {"label": "1080p • Full HD (Max Quality)", "size": "Standard"},
-            {"label": "720p • HD", "size": "Fast"},
-            {"label": "480p MP4", "size": "Compact"},
-        ]
+        video_options = [{"label": "Best available MP4", "size": "Source quality"}]
 
     clean_video_options = video_options[:6]
 
@@ -742,15 +731,41 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
 
     cp = find_cookies_file()
 
+    # Keep only verified candidates. A failed extractor may leave larger video-only files.
+    candidates = []
+    target = media.resolution(quality)
+
+    def finish(path):
+        for _, other in candidates:
+            if other != path:
+                other.unlink(missing_ok=True)
+        shutil.rmtree(job_dir / "fallback", ignore_errors=True)
+        jobs[job_id].update(file_path=str(path), filename=path.name, status="done")
+
+    def consider(pair, filename):
+        dest = job_dir / filename
+        actual = media.download_pair(pair, dest)
+        candidates.append((actual, dest))
+        if (target and actual == target) or (not target and actual >= 1080):
+            finish(dest)
+            return True
+        return False
+
+    def finish_best():
+        def score(entry):
+            size = entry[0]
+            return (not target or size <= target, size if not target or size <= target else -size)
+        finish(max(candidates, key=score)[1])
+
     # Direct Instagram photo/carousel download
     ig_shortcode = None
     if "instagram.com" in url.lower() or "instagr.am" in url.lower():
-        m = re.search(r"/(?:p|reel|tv|stories)/([A-Za-z0-9_-]+)", url)
+        m = re.search(r"/(?:p|reels?|tv|stories)/([A-Za-z0-9_-]+)", url)
         if m:
             ig_shortcode = m.group(1)
 
     # Primary Instagram Reels downloader: cookie-free Go ig-extractor (AnayaReels)
-    if ig_shortcode and media_type in ("video", "audio"):
+    if ig_shortcode and (media_type == "video" or (media_type == "audio" and "mp3" in quality.lower())):
         try:
             req = urllib.request.Request(
                 "http://127.0.0.1:8002/extract",
@@ -762,39 +777,38 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                 ig_data = json.loads(resp.read().decode("utf-8"))
 
             if ig_data.get("success") and ig_data.get("video_url"):
-                raw_vid = job_dir / f"ig_{ig_shortcode}.mp4"
-                req_v = urllib.request.Request(ig_data["video_url"], headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req_v, timeout=120) as r_v, open(raw_vid, "wb") as f_v:
-                    shutil.copyfileobj(r_v, f_v)
-
-                if raw_vid.exists() and raw_vid.stat().st_size > 10_000:
-                    if media_type == "audio":
-                        out_mp3 = job_dir / f"ig_{ig_shortcode}.mp3"
-                        conv = subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(raw_vid), "-vn", "-ab", "320k", str(out_mp3)],
-                            capture_output=True,
-                            timeout=120,
-                        )
-                        raw_vid.unlink(missing_ok=True)
-                        if conv.returncode == 0 and out_mp3.exists() and out_mp3.stat().st_size > 10_000:
-                            jobs[job_id]["status"] = "done"
-                            jobs[job_id]["file_path"] = str(out_mp3)
-                            jobs[job_id]["filename"] = out_mp3.name
-                            return
-                    else:
-                        jobs[job_id]["status"] = "done"
-                        jobs[job_id]["file_path"] = str(raw_vid)
-                        jobs[job_id]["filename"] = raw_vid.name
+                if media_type == "video":
+                    if consider(media.instagram_pair(ig_data, quality), f"ig_{ig_shortcode}.mp4"):
                         return
+                else:
+                    video, audio = media.instagram_pair(ig_data, "best")
+                    raw = job_dir / "reel.audio.tmp"
+                    try:
+                        media.fetch((audio or video)["url"], raw)
+                        out_mp3 = job_dir / f"ig_{ig_shortcode}.mp3"
+                        subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(raw),
+                            "-map", "0:a:0", "-vn", "-b:a", "320k", str(out_mp3)],
+                            check=True, capture_output=True, timeout=120)
+                        if "audio" in media.probe(out_mp3):
+                            finish(out_mp3)
+                            return
+                    finally:
+                        raw.unlink(missing_ok=True)
         except Exception as ig_err:
-            logger.warning(f"Go ig-extractor download fallback for job {job_id}: {ig_err}")
+            logger.warning("Instagram fallback for %s: %s", job_id, type(ig_err).__name__)
 
-    if ig_shortcode:
+    if ig_shortcode and not candidates:
         ig_item = fetch_instagram_media_info_direct(ig_shortcode, cp)
         if ig_item:
+            if media_type == "video" and ig_item.get("video_versions"):
+                try:
+                    if consider(media.instagram_pair(ig_item, quality), f"reel_{ig_shortcode}.mp4"):
+                        return
+                except Exception as exc:
+                    logger.warning("Instagram stream unavailable: %s", type(exc).__name__)
             ig_type = ig_item.get("media_type")
             # If media_type is photo (1) or carousel (8), or user requested image
-            if ig_type in (1, 8) or media_type == "image":
+            if media_type == "image" or (media_type == "video" and (ig_type == 1 or (ig_type == 8 and not any(c.get("video_versions") for c in ig_item.get("carousel_media", []))))):
                 clean_user = "".join(c for c in (ig_item.get("user", {}).get("username") or "instagram") if c.isalnum() or c in " _-")[:25]
                 try:
                     if ig_type == 1:
@@ -876,45 +890,11 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
                         jobs[job_id]["file_path"] = str(out_mp3)
                         jobs[job_id]["filename"] = out_mp3.name
                         return
-                elif media_type == "video" and rdata.get("best_video_url") and rdata.get("best_audio_url"):
-                    from concurrent.futures import ThreadPoolExecutor
-
-                    raw_v = job_dir / "v_raw.mp4"
-                    raw_a = job_dir / "a_raw.m4a"
-
-                    def _dl_stream(stream_url: str, dest: Path, tout: int):
-                        req_s = urllib.request.Request(stream_url, headers={"User-Agent": "Mozilla/5.0"})
-                        with urllib.request.urlopen(req_s, timeout=tout) as r_s, open(dest, "wb") as f_s:
-                            shutil.copyfileobj(r_s, f_s)
-
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        fv = pool.submit(_dl_stream, rdata["best_video_url"], raw_v, 180)
-                        fa = pool.submit(_dl_stream, rdata["best_audio_url"], raw_a, 120)
-                        fv.result()
-                        fa.result()
-
-                    out_mp4 = job_dir / f"{safe_title}.mp4"
-                    # Try fast zero-reencode copy first, fallback to AAC transcode if needed
-                    merge = subprocess.run(
-                        ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c", "copy", str(out_mp4)],
-                        capture_output=True,
-                        timeout=120,
-                    )
-                    if merge.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size <= 10_000:
-                        merge = subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(raw_v), "-i", str(raw_a), "-c:v", "copy", "-c:a", "aac", str(out_mp4)],
-                            capture_output=True,
-                            timeout=180,
-                        )
-                    raw_v.unlink(missing_ok=True)
-                    raw_a.unlink(missing_ok=True)
-                    if merge.returncode == 0 and out_mp4.exists() and out_mp4.stat().st_size > 10_000:
-                        jobs[job_id]["status"] = "done"
-                        jobs[job_id]["file_path"] = str(out_mp4)
-                        jobs[job_id]["filename"] = out_mp4.name
+                elif media_type == "video":
+                    if consider(media.youtube_pair(rdata.get("formats", []), quality), f"{safe_title}.mp4"):
                         return
         except Exception as re_err:
-            logger.warning(f"Rust extractor download fallback to yt-dlp for job {job_id}: {re_err}")
+            logger.warning("YouTube fallback for %s: %s", job_id, type(re_err).__name__)
 
     import yt_dlp
 
@@ -963,42 +943,33 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
             }],
         })
     elif media_type == "video":
-        target_res = 1080
-        q_lower = quality.lower()
-        if "2160" in q_lower or "4k" in q_lower:
-            target_res = 2160
-        elif "1440" in q_lower or "2k" in q_lower:
-            target_res = 1440
-        elif "1080" in q_lower:
-            target_res = 1080
-        elif "720" in q_lower:
-            target_res = 720
-        elif "480" in q_lower:
-            target_res = 480
-        elif "360" in q_lower:
-            target_res = 360
-
-        ydl_opts.update({
-            # Matches landscape (height<=target_res) and vertical (width<=target_res)
-            "format": (
-                f"bestvideo[height<={target_res}]+bestaudio/"
-                f"bestvideo[width<={target_res}]+bestaudio/"
-                f"bestvideo+bestaudio/"
-                f"best"
-            ),
-        })
+        ydl_opts.update(media.video_options(quality))
+        ydl_opts["outtmpl"] = str(job_dir / "fallback" / "source.%(ext)s")
+        ydl_opts["playlist_items"] = "1"
     else:  # image
         ydl_opts.update({
             "format": "best",
         })
 
-    logger.info(f"Starting download for job {job_id} with ydl_opts: {ydl_opts}")
+    logger.info("Starting fallback download for job %s", job_id)
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
+            if ydl.download([url]):
+                raise ValueError("Download failed")
+
+        if media_type == "video":
+            source = next((p for p in (job_dir / "fallback").glob("source.*")
+                           if p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".m4v"} and p.stem == "source"), None)
+            if source is None:
+                raise ValueError("No completed video")
+            dest = job_dir / f"kiwi_{job_id}.mp4"
+            actual = media.mux(source, None, dest)
+            candidates.append((actual, dest))
+            finish_best()
+            return
 
         # Locate downloaded file (exclude temporary or partial files)
-        files = [f for f in job_dir.glob("*") if not f.name.endswith(".part") and not f.name.endswith(".ytdl")]
+        files = [f for f in job_dir.glob("*") if f.is_file() and f.suffix not in (".part", ".ytdl") and (media_type != "audio" or f.suffix == "." + preferred_codec)]
         if not files:
             jobs[job_id]["status"] = "failed"
             jobs[job_id]["error"] = "No media files found after download"
@@ -1010,6 +981,13 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
         jobs[job_id]["file_path"] = str(final_file)
         jobs[job_id]["filename"] = final_file.name
     except Exception as e:
+        if candidates:
+            finish_best()
+            return
+        if media_type == "video":
+            logger.warning("No verified video for %s (%s)", job_id, type(e).__name__)
+            jobs[job_id].update(status="failed", error="Could not retrieve a complete video with audio. The source may be silent or unavailable.")
+            return
         import traceback
         tb = traceback.format_exc()
         logger.error(f"Download failed for job {job_id}: {tb}")
