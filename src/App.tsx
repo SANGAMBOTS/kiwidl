@@ -1088,6 +1088,9 @@ export default function App() {
             </div>
 
             <footer id="terms">
+              <p style={{ marginBottom: '8px' }}>
+                Kiwi Downloader by <a rel="author" href="https://kiwiapi.net/sangambots.html" style={{ textDecoration: 'underline' }}>Sangam Singh (SANGAMBOTS)</a>
+              </p>
               <p>
                 Only download content you own or have permission to use. Private and
                 DRM-protected content is not supported. Files are deleted after 30
