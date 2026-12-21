@@ -49,3 +49,9 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
             path = self.api._album([{"photo":"x"}, {"video_url":"y"}], self.root, "best")
             with zipfile.ZipFile(path) as z:
                 self.assertEqual(z.namelist(), ["01.jpg", "02.mp4"])
+
+    async def test_album_title(self):
+        with patch.object(self.api.media,"fetch",side_effect=lambda url,path: path.write_bytes(b"x")):
+            path=self.api._album([{"photo":"a"},{"photo":"b"}],self.root,"best","Road / Trip")
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.namelist(),["Road - Trip - 01.jpg","Road - Trip - 02.jpg"])

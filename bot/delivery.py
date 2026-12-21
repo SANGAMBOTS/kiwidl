@@ -13,17 +13,30 @@ from language import tr, progress, platform
 LIMIT=45*1024**2
 MAX=1024**3
 
-def audio_labels(title, disposition, ext):
+def usable_title(value):
+    value = " ".join(str(value or "").split())
+    if value.lower() in {"kiwi","kiwi_media","youtube video","untitled media","source","album","clip","download"}:
+        return ""
+    if re.fullmatch(r"(?:ig_|reel_|download - ).*|\d{1,3}", value, re.I):
+        return ""
+    return value
+
+
+def media_labels(title, disposition, ext, fallback):
     header=Message()
     header["Content-Disposition"]=disposition
     original=Path(header.get_filename() or "").stem
-    if not title or title in ("YouTube Video","kiwi","kiwi_media"):
-        title=original if original not in ("kiwi","kiwi_media") else ""
-    title=" ".join("".join(c for c in title if unicodedata.category(c)!="Cf").split())
-    title="".join(c for c in title if c.isprintable())[:128].strip() or "Audio"
+    title=usable_title(title) or usable_title(original) or fallback
+    title="".join(c for c in title if c.isprintable())[:128].strip() or fallback
     stem=re.sub(r'[\\/:*?"<>|]+', " - ", title)
-    stem=" ".join(stem.split()).encode("utf8")[:200].decode("utf8","ignore").strip(" .-")
-    return title,(stem or "Audio")+ext
+    stem=" ".join(stem.split()).encode("utf8")[:180].decode("utf8","ignore").strip(" .-")
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM\d|LPT\d",stem,re.I):
+        stem="_"+stem
+    return title,(stem or fallback)+ext
+
+
+def audio_labels(title, disposition, ext):
+    return media_labels(title, disposition, ext, "Audio")
 
 
 def compact_controls(s):
@@ -94,6 +107,19 @@ class Delivery:
                     await c.post(url+"/cancel",headers={**api.headers,"X-Cancel-Key":data["cancel_key"]},timeout=5)
             raise
 
+    async def labels(self, s, info, disposition, ext):
+        title=usable_title(info.get("title"))
+        if not title:
+            with suppress(TimeoutError, OSError, ValueError):
+                metadata=await asyncio.wait_for(self.api.get_media_info(s["url"]), 6)
+                title=(metadata or {}).get("title")
+        source=platform(s["url"]) or "Media"
+        from urllib.parse import urlsplit, parse_qs
+        url=urlsplit(s["url"])
+        ident=parse_qs(url.query).get("v",[url.path.rstrip("/").split("/")[-1]])[0]
+        ident=re.sub("[^a-zA-Z0-9_-]", "", ident)[:36] or s["key"][:8]
+        return media_labels(title,disposition,ext,f"{source} - {ident}")
+
     async def slideshow(self, s, items):
         slides, tags = [], []
         payload = {"chat_id": s["chat"], "reply_markup": compact_controls(s)}
@@ -114,7 +140,7 @@ class Delivery:
             result = await self.bot._post("sendRichMessage", data=payload, write_timeout=180)
         s["ids"].append(result["message_id"])
 
-    async def album(self,s,path):
+    async def album(self,s,path,stem="Album"):
         with zipfile.ZipFile(path) as z:
             slides=z.infolist()
             if not 1<=len(slides)<=20 or sum(i.file_size for i in slides)>MAX:
@@ -124,7 +150,7 @@ class Delivery:
                 ext=Path(i.filename).suffix.lower()
                 if ext not in (".jpg",".jpeg",".png",".mp4",".webp") or i.file_size>LIMIT:
                     raise ValueError()
-                dest=path.with_name(str(n)+ext)
+                dest=path.with_name(f"{stem} - {n+1:02d}{ext}")
                 with z.open(i) as src,dest.open("wb") as out:
                     shutil.copyfileobj(src,out)
                 items.append(dest)
@@ -151,9 +177,7 @@ class Delivery:
     async def deliver(self,s):
         u=s["u"]
         mode=s["mode"]
-        variant=[mode,s["kind"]]
-        if s["kind"]=="audio":
-            variant.append("video-title-v1")
+        variant=[mode,s["kind"],"source-title-v2"]
         key=self.store.cache_key(self.bot.id,s["url"],s["q"],variant,s["span"])
         title=filename=None
         rows = [("file", "delete")]
@@ -207,20 +231,14 @@ class Delivery:
                         out.write(chunk)
             if not path.stat().st_size or (size and path.stat().st_size!=size):
                 raise ValueError()
-            if s["kind"]=="audio":
-                source_title=info.get("title")
-                if not source_title:
-                    with suppress(TimeoutError):
-                        metadata=await asyncio.wait_for(self.api.get_media_info(s["url"]),8)
-                        source_title=(metadata or {}).get("title")
-                title,filename=audio_labels(source_title,disposition,ext)
             if s["span"]:
                 path=await clip(path,*s["span"])
                 ext=".mp4"
+            title,filename=await self.labels(s,info,disposition,ext)
             s["size"]=path.stat().st_size
             await self.status(s,tr(u,"upload"))
             if ext==".zip" and mode=="media":
-                if await self.album(s,path):
+                if await self.album(s,path,Path(filename).stem):
                     return "slideshow"
                 controls = compact_controls(s)
             elif path.stat().st_size>LIMIT:

@@ -769,7 +769,13 @@ def _fetch_slide(url, photo):
             raw.unlink(missing_ok=True)
 
 
-def _album(items, job_dir, quality):
+def _display_stem(title):
+    clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', ' - ', str(title or ""))
+    clean = " ".join(clean.split()).encode()[:160].decode("utf8","ignore").strip(" .-")
+    return clean if clean.lower() not in {"kiwi","kiwi_media","youtube video","untitled media"} else ""
+
+
+def _album(items, job_dir, quality, title=None):
     """Bundle mixed Instagram slides in post order without publishing CDN URLs."""
     if len(items) == 1 and items[0].get("photo"):
         photo = job_dir / "01.jpg"
@@ -789,7 +795,8 @@ def _album(items, job_dir, quality):
                 candidates = item.get("image_versions2", {}).get("candidates", [])
                 src = item.get("photo") or max(candidates, key=lambda x: x.get("width",0)*x.get("height",0))["url"]
                 _fetch_slide(src, path)
-            archive.write(path, path.name)
+            stem = _display_stem(title)
+            archive.write(path, f"{stem} - {path.name}" if stem else path.name)
             path.unlink()
     return dest
 
@@ -847,8 +854,11 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
             with urllib.request.urlopen(req, timeout=20) as resp:
                 ig_data = json.loads(resp.read().decode("utf-8"))
 
+            caption = ig_data.get("title")
+            user = ig_data.get("author")
+            jobs[job_id]["title"] = (caption or (f"Post by {user}" if user else f"Instagram - {ig_shortcode}"))[:256]
             if jobs[job_id].get("album") and ig_data.get("album"):
-                finish(_album(ig_data["album"], job_dir, quality))
+                finish(_album(ig_data["album"], job_dir, quality, jobs[job_id]["title"]))
                 return
             if ig_data.get("success") and ig_data.get("video_url"):
                 if media_type == "video":
@@ -874,8 +884,13 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
     if ig_shortcode and not candidates:
         ig_item = fetch_instagram_media_info_direct(ig_shortcode, cp)
         if ig_item:
+            caption = ig_item.get("caption") or {}
+            if isinstance(caption, dict):
+                caption = caption.get("text")
+            user = (ig_item.get("user") or {}).get("username")
+            jobs[job_id]["title"] = (caption or (f"Post by {user}" if user else f"Instagram - {ig_shortcode}"))[:256]
             if jobs[job_id].get("album") and ig_item.get("carousel_media"):
-                finish(_album(ig_item["carousel_media"], job_dir, quality))
+                finish(_album(ig_item["carousel_media"], job_dir, quality, jobs[job_id]["title"]))
                 return
             if media_type == "video" and ig_item.get("video_versions"):
                 try:
@@ -942,6 +957,7 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
                 rdata = json.loads(resp.read().decode("utf-8"))
 
             if rdata.get("success"):
+                jobs[job_id]["title"] = (rdata.get("title") or "")[:256]
                 safe_title = "".join(c for c in (rdata.get("title") or "kiwi_media") if c.isalnum() or c in " _-")[:50].strip() or "kiwi_media"
                 if media_type == "audio" and rdata.get("best_audio_url"):
                     raw_audio = job_dir / f"{safe_title}.m4a"
@@ -1033,6 +1049,12 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
     if tracker:
         ydl_opts["progress_hooks"] = [tracker.hook]
         ydl_opts["postprocessor_hooks"] = [lambda _: tracker.phase("Processing")]
+    def remember_title(progress):
+        title = (progress.get("info_dict") or {}).get("title")
+        if title:
+            jobs[job_id]["title"] = title[:256]
+
+    ydl_opts.setdefault("progress_hooks", []).append(remember_title)
     logger.info("Starting fallback download for job %s", job_id)
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -1123,6 +1145,8 @@ async def get_job_status(job_id: str, authenticated: bool = Depends(verify_api_k
         path=Path(job["file_path"])
         if path.is_file():
             result.update(size_bytes=path.stat().st_size, extension=path.suffix.lower())
+            if job.get("title"):
+                result["title"] = job["title"]
     result.update(status="cancelled" if tracker and tracker.cancel.is_set() else job["status"], error=job.get("error"))
     return result
 
@@ -1175,7 +1199,7 @@ async def get_job_file(job_id: str):
 
     return FileResponse(
         path=file_path,
-        filename=job.get("filename", "download"),
+        filename=(_display_stem(job.get("title")) or f"Download - {job_id[:8]}") + ext,
         media_type=media_type,
     )
 

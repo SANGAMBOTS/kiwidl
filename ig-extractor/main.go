@@ -65,7 +65,7 @@ func main() {
 		}
 		vid, ok := media.PrimaryVideo()
 		if !ok && len(album) > 0 {
-			_ = json.NewEncoder(w).Encode(extractResp{Success: true, Album: album})
+			_ = json.NewEncoder(w).Encode(extractResp{Success: true, Album: album, Title: media.Caption, Author: media.AuthorUsername})
 			return
 		}
 		if !ok || vid.URL == "" {

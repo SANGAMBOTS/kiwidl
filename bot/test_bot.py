@@ -99,8 +99,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             z.writestr("01.jpg",b"photo")
             z.writestr("02.mp4",b"video")
         self.k.bot._post.return_value={"message_id": 92}
-        self.assertTrue(await self.k.album(self.s,path))
+        self.assertTrue(await self.k.album(self.s,path,"Summer Days"))
         data=self.k.bot._post.await_args.kwargs["data"]
+        self.assertEqual(data["slide0"].filename,"Summer Days - 01.jpg")
+        self.assertEqual(data["slide1"].filename,"Summer Days - 02.mp4")
         rich=data["rich_message"]
         self.assertIn("<tg-slideshow>",rich["html"])
         self.assertEqual([x["media"]["type"] for x in rich["media"]],["photo","video"])
@@ -302,6 +304,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(target,"-99")
                 self.assertIn("Bot Alive",text)
                 self.assertIn("@Kiwi",text)
+
+    async def test_post_filenames(self):
+        k=self.k
+        k.api.get_media_info=AsyncMock()
+        for ext, mode, method in [(".mp4","media","video"),(".jpg","media","photo"),(".png","file","document"),(".zip","file","document")]:
+            s=dict(self.s,url="https://instagram.com/p/test"+ext[1:]+"/",mode=mode,
+                   reuse=("xyz",dict(extension=ext,size_bytes=4,title="Summer / Travel")))
+            sender=getattr(k.bot,"send_"+method)
+            obj=Obj(file_id="id")
+            sender.return_value=Obj(message_id=9,video=obj,photo=[obj],document=obj)
+            await k.deliver(s)
+            self.assertEqual(sender.await_args.kwargs["filename"],"Summer - Travel"+ext)
+        k.api.get_media_info.assert_not_awaited()
+
+    async def test_missing_title(self):
+        self.k.api.get_media_info=AsyncMock(return_value=None)
+        self.s["url"]="https://instagram.com/p/ABC123/?token=secret"
+        _,name=await self.k.labels(self.s,{},'attachment; filename="kiwi.png"',".png")
+        self.assertEqual(name,"Instagram - ABC123.png")
 
     async def test_audio_title(self):
         k=self.k

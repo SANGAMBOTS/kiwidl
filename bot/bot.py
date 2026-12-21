@@ -157,7 +157,8 @@ class Kiwi(Panel,Delivery):
             text=result.get("text") or "\n".join(seg.get("text","") for seg in result.get("segments",[]))
             if not text:
                 raise ValueError()
-            msg=await self.bot.send_document(s["chat"],text.encode(),filename="transcript.txt",caption=(result.get("summary") or "")[:900])
+            _,filename=await self.labels(s,result,""," - Transcript.txt")
+            msg=await self.bot.send_document(s["chat"],text.encode(),filename=filename,caption=(result.get("summary") or "")[:900])
         else:
             fields=("title","artist","shazam_url") if s["kind"]=="song" else ("title","romajiTitle","episode","timestamp","similarity")
             text="\n".join(f"{k.title()} · {result[k]}" for k in fields if result.get(k) is not None)
