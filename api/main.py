@@ -756,6 +756,21 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
 
 def _album(items, job_dir, quality):
     """Bundle mixed Instagram slides in post order without publishing CDN URLs."""
+    if len(items) == 1 and items[0].get("photo"):
+        photo = job_dir / "01.jpg"
+        media.fetch(items[0]["photo"], photo)
+        # Instagram can serve WebP even when the CDN URL ends in .jpg.
+        with photo.open("rb") as stream:
+            header = stream.read(12)
+        if header.startswith(b"RIFF") and header[8:] == b"WEBP":
+            raw = photo.rename(photo.with_suffix(".webp"))
+            try:
+                subprocess.run(["ffmpeg", "-nostdin", "-y", "-f", "webp_pipe",
+                                "-i", str(raw), "-frames:v", "1", "-q:v", "2", str(photo)],
+                               check=True, capture_output=True, timeout=30)
+            finally:
+                raw.unlink(missing_ok=True)
+        return photo
     dest = job_dir / "album.zip"
     if not 1 <= len(items) <= 20:
         raise ValueError("Invalid album size")

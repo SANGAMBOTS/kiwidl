@@ -27,7 +27,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 assert req.headers["X-Cancel-Key"]=="token"
                 return httpx.Response(200)
             if "jobs" in req.url.path:
-                return httpx.Response(200,json=dict(status=self.state,extension=".mp4",size_bytes=4))
+                return httpx.Response(200,json=dict(status=self.state,extension=getattr(self,"ext",".mp4"),size_bytes=4))
             return httpx.Response(200,content=b"test")
         self.state="done"
         k.api._active_base="https://example.org"
@@ -90,6 +90,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             z.writestr("02.mp4",b"video")
         await self.k.album(self.s,path)
         self.assertEqual([x.type for x in self.k.bot.send_media_group.await_args.args[1]],["photo","video"])
+
+    async def test_instagram_single_photo(self):
+        self.ext=".jpg"
+        self.s["url"]="https://www.instagram.com/p/DgdKBOcSGla/?evlk=example"
+        self.k.bot.send_photo.return_value=Obj(message_id=8,photo=[Obj(file_id="photo")])
+        self.assertEqual(await self.k.deliver(self.s),"photo")
+        self.k.bot.send_photo.assert_awaited_once()
+        self.k.bot.send_video.assert_not_awaited()
 
     async def test_fail(self):
         self.state="failed"

@@ -41,6 +41,22 @@ async def clip(src,start,end):
             await proc.wait()
     return out
 
+class JobFailure(RuntimeError):
+    """Only expose known labels, never raw upstream URLs or credentials."""
+    def __init__(self, info):
+        error = str(info.get("error") or "").lower()
+        reason = "Download job failed"
+        if info.get("status") == "cancelled":
+            reason = "Download cancelled"
+        elif "complete video with audio" in error:
+            reason = "No verified video with audio"
+        elif "no media files" in error:
+            reason = "No media found"
+        elif "login required" in error or "private account" in error:
+            reason = "Source requires access"
+        super().__init__(reason)
+
+
 class Delivery:
     async def status(self,s,text,rows=None):
         with suppress(TelegramError):
@@ -65,7 +81,7 @@ class Delivery:
                     if info['status']=="done":
                         return jid,info
                     if info['status'] in ("failed","cancelled","error"):
-                        raise RuntimeError()
+                        raise JobFailure(info)
                     await self.status(s,progress(s['u'],source,s['q'],info,s['kind']))
                     await asyncio.sleep(2.5)
         except (Exception,asyncio.CancelledError):

@@ -54,7 +54,7 @@ func main() {
 			return
 		}
 		var album []map[string]any
-		if len(media.Items) > 1 {
+		if len(media.Items) > 1 || (len(media.Items) == 1 && media.Items[0].Type == instagram.MediaPhoto) {
 			for _, item := range media.Items {
 				if item.Type == instagram.MediaVideo {
 					album = append(album, map[string]any{"video_url": item.URL, "video_versions": item.Versions, "video_dash_manifest": item.DashManifest, "width": item.Width, "height": item.Height})

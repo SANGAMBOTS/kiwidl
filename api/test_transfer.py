@@ -35,6 +35,12 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(transfer.Cancelled):
                 t.check()
 
+    async def test_single_instagram_photo(self):
+        with patch.object(self.api.media, "fetch", side_effect=lambda url,path: path.write_bytes(b"photo")):
+            path = self.api._album([{"photo":"x"}], self.root, "best")
+            self.assertEqual(path.suffix, ".jpg")
+            self.assertEqual(path.read_bytes(), b"photo")
+
     async def test_album(self):
         def write(url, path):
             path.write_bytes(b"media")

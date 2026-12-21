@@ -7,7 +7,7 @@ from telegram.error import Conflict, TelegramError
 from api_client import KiwiApiClient
 from config import BOT_TOKEN, DATA_DIR, TEMP_DIR
 from panel import Panel, privileged, owner, activity, clean_label
-from delivery import Delivery, button
+from delivery import Delivery, button, JobFailure
 from storage import Store
 from language import LANG, QUALITY, links, platform, tr, interval
 
@@ -197,8 +197,9 @@ class Kiwi(Panel,Delivery):
             with suppress(TelegramError):
                 await s["msg"].edit_text(tr(u,"cancelled"))
         except Exception as e:
-            self.store.error(type(e).__name__)
-            record("Failed · "+type(e).__name__)
+            reason = str(e) if isinstance(e, JobFailure) else type(e).__name__
+            self.store.error(reason)
+            record("Failed · "+reason)
             await self.status(s,tr(u,"failed"),[[button(s,"retry"),button(s,"delete")]])
 
     async def queue(self,m,u,url,kind="video",mode=None,span=None,q=None,reuse=None,query=None):
