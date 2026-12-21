@@ -1,5 +1,5 @@
 import httpx
-from telegram.error import NetworkError, RetryAfter
+from telegram.error import NetworkError, RetryAfter, TimedOut
 import asyncio, tempfile, zipfile, shutil
 from pathlib import Path
 from email.message import Message
@@ -109,8 +109,31 @@ class Delivery:
                 stream.seek(0)
 
     async def status(self,s,text,rows=None):
-        with suppress(TelegramError):
-            await s['msg'].edit_text(text,reply_markup=K(rows or [[button(s,"cancel")]]))
+        markup=K(rows or [[button(s,"cancel")]])
+        msg=s.get("msg")
+        try:
+            if msg is not None:
+                for attempt in range(2):
+                    try:
+                        await msg.edit_text(text,reply_markup=markup,read_timeout=15,write_timeout=15)
+                        return
+                    except TimedOut:
+                        if attempt:
+                            raise
+                    except BadRequest as exc:
+                        reason=str(exc).lower()
+                        if "message is not modified" in reason:
+                            return
+                        if "message to edit not found" not in reason and "message can't be edited" not in reason:
+                            raise
+                        s["msg"]=None
+                        break
+            # Recover the progress UI even when the queued acknowledgement was lost.
+            s["msg"]=await self.bot.send_message(s["chat"],text,reply_markup=markup,
+                                                 message_thread_id=s.get("thread"),read_timeout=20)
+        except TelegramError as exc:
+            self.log("Status update failed",s["u"]["id"],s["chat"],
+                     f"#{s['key'][:8]} - {type(exc.__cause__ or exc).__name__}")
 
     async def job(self,s):
         api=self.api
@@ -231,13 +254,14 @@ class Delivery:
             return msg
         cached=self.store.cached(key)
         if cached:
+            await self.status(s,tr(u,"upload"))
             try:
                 msg=await send(cached[1],cached[0])
                 obj=msg.photo[-1] if cached[1]=="photo" else getattr(msg,cached[1])
                 s["size"]=getattr(obj,"file_size",None)
                 return "cache"
             except BadRequest:
-                pass
+                await self.status(s,tr(u,"loading"))
         s.pop("attempt",None)
         s["stage"]="Download job"
         jid,info=s.get("reuse") or await self.job(s)

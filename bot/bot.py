@@ -3,7 +3,7 @@ from contextlib import suppress
 from language import styled_button as B
 from telegram import InlineKeyboardMarkup as K
 from telegram.ext import ApplicationBuilder, CallbackQueryHandler, MessageHandler, filters, ChatMemberHandler
-from telegram.error import Conflict, TelegramError
+from telegram.error import Conflict, TelegramError, TimedOut
 from api_client import KiwiApiClient
 from config import BOT_TOKEN, DATA_DIR, TEMP_DIR
 from panel import Panel, privileged, owner, activity, clean_label
@@ -196,12 +196,14 @@ class Kiwi(Panel,Delivery):
                     self.store.delivered(source,s["kind"])
                 record("Completed · "+result)
                 if result not in ("multi","link"):
-                    with suppress(TelegramError):
-                        await s["msg"].delete()
+                    if s.get("msg"):
+                        with suppress(TelegramError):
+                            await s["msg"].delete()
         except asyncio.CancelledError:
             record("Cancelled")
-            with suppress(TelegramError):
-                await s["msg"].edit_text(tr(u,"cancelled"))
+            if s.get("msg"):
+                with suppress(TelegramError):
+                    await s["msg"].edit_text(tr(u,"cancelled"))
         except Exception as e:
             reason = str(e) if isinstance(e, JobFailure) else type(e).__name__
             self.store.error(reason)
@@ -216,6 +218,7 @@ class Kiwi(Panel,Delivery):
             return await m.reply_text(tr(u,"limit"))
         key=secrets.token_hex(7)
         s=dict(query=query,u=u,chat=m.chat_id,url=url,kind=kind,mode=mode or ("file" if u["original"] else "media"),span=span,q=q or u["quality"],reuse=reuse,key=key,ids=[],expires=time.time()+3600)
+        s["thread"]=getattr(m,"message_thread_id",None)
         self.sessions[key]=s
         if not q and s["q"]=="auto" and kind=="video" and platform(url)=="YouTube" and "/shorts/" not in url:
             choices=[B(x,callback_data="pick:"+key+":"+x) for x in ("best",*QUALITY[1:])]
@@ -225,7 +228,17 @@ class Kiwi(Panel,Delivery):
             s["q"]="mp3"
         elif s["q"]=="auto":
             s["q"]="best"
-        s["msg"]=await m.reply_text(tr(u,"queued"),reply_markup=K([[button(s,"cancel")]]))
+        # A lost acknowledgement must not discard an accepted download.
+        try:
+            s["msg"]=await m.reply_text(tr(u,"queued"),reply_markup=K([[button(s,"cancel")]]),
+                                         connect_timeout=15,read_timeout=20,write_timeout=20,pool_timeout=15)
+        except TimedOut as exc:
+            s["msg"]=None
+            reason=type(exc.__cause__ or exc).__name__
+            self.log("Queue reply timeout",uid,m.chat_id,f"#{key[:8]} - {reason} - continuing download")
+        except TelegramError:
+            self.sessions.pop(key,None)
+            raise
         task=self.tasks[key]=asyncio.create_task(self.run(s))
         task.add_done_callback(lambda _:self.tasks.pop(key,None))
 
@@ -240,7 +253,7 @@ class Kiwi(Panel,Delivery):
             return
         self.log("Button",uid,m.chat_id,op)
         if op=="delete":
-            for mid in s["ids"]+[s["msg"].message_id]:
+            for mid in s["ids"]+([s["msg"].message_id] if s.get("msg") else []):
                 with suppress(TelegramError):
                     await self.bot.delete_message(m.chat_id,mid)
             self.sessions.pop(key,None)
@@ -445,7 +458,8 @@ class Kiwi(Panel,Delivery):
         name=type(context.error).__name__
         print(f"Telegram update failed: {name}",flush=True)
         self.store.error(name)
-        self.log("Update failed",detail=name)
+        cause=context.error.__cause__
+        self.log("Update failed",detail=name+(" - "+type(cause).__name__ if cause else ""))
 
 if __name__=="__main__":
     logging.getLogger("api_client").disabled=True

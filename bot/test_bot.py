@@ -47,6 +47,41 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             sleep.assert_awaited_once_with(4)
         self.assertEqual(reads,[b"photo",b"photo"])
 
+    async def test_queue_timeout_still_runs(self):
+        from telegram.error import TimedOut
+        self.m.reply_text.side_effect=TimedOut()
+        self.k.bot.send_video.return_value=Obj(message_id=2,video=Obj(file_id="saved"))
+        await self.k.queue(self.m,self.u,"https://www.instagram.com/reel/example/")
+        await asyncio.gather(*self.k.tasks.values())
+        self.k.bot.send_video.assert_awaited_once()
+        self.k.bot.send_message.assert_awaited_once()
+        self.assertEqual(self.k.bot.send_message.await_args.args[1],tr(self.u,"loading"))
+        status=self.k.bot.send_message.return_value
+        self.assertEqual(status.edit_text.await_args.args[0],tr(self.u,"upload"))
+        status.delete.assert_awaited_once()
+        self.assertFalse(self.k.tasks)
+
+    async def test_queue_timeout_retains_retry(self):
+        from telegram.error import TimedOut
+        self.m.reply_text.side_effect=TimedOut()
+        self.k.deliver=AsyncMock(side_effect=TimedOut())
+        await self.k.queue(self.m,self.u,"https://www.instagram.com/reel/example/")
+        await asyncio.gather(*self.k.tasks.values())
+        self.k.bot.send_message.assert_awaited_once()
+        kb=self.k.bot.send_message.return_value.edit_text.await_args.kwargs["reply_markup"]
+        self.assertTrue(kb.inline_keyboard[0][0].callback_data.startswith("retry:"))
+
+    async def test_status_recovery(self):
+        from telegram.error import TimedOut,BadRequest
+        self.m.edit_text.side_effect=[TimedOut(),BadRequest("Message is not modified")]
+        await self.k.status(self.s,"Downloading")
+        self.assertEqual(self.m.edit_text.await_count,2)
+        self.k.bot.send_message.assert_not_awaited()
+        self.m.edit_text.side_effect=BadRequest("Message to edit not found")
+        await self.k.status(self.s,"Uploading")
+        self.assertIs(self.s["msg"],self.k.bot.send_message.return_value)
+        self.k.bot.send_message.assert_awaited_once()
+
     async def asyncSetUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
