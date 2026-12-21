@@ -26,6 +26,10 @@ def audio_labels(title, disposition, ext):
     return title,(stem or "Audio")+ext
 
 
+def compact_controls(s):
+    return K([[button(s, "file"), button(s, "delete")]])
+
+
 def button(s,name):
     return B(tr(s['u'],name),callback_data=name+':'+s['key'])
 
@@ -90,6 +94,26 @@ class Delivery:
                     await c.post(url+"/cancel",headers={**api.headers,"X-Cancel-Key":data["cancel_key"]},timeout=5)
             raise
 
+    async def slideshow(self, s, items):
+        slides, tags = [], []
+        payload = {"chat_id": s["chat"], "reply_markup": compact_controls(s)}
+        with ExitStack() as stack:
+            for n, path in enumerate(items):
+                key = f"slide{n}"
+                kind = "video" if path.suffix == ".mp4" else "photo"
+                tag = "video" if kind == "video" else "img"
+                tags.append(f'<{tag} src="tg://{kind}?id={key}"/>')
+                slides.append({"id": key, "media": {"type": kind, "media": "attach://" + key}})
+                payload[key] = InputFile(stack.enter_context(path.open("rb")),
+                                         filename=path.name, read_file_handle=False)
+            payload["rich_message"] = {
+                "html": "<tg-slideshow>" + "".join(tags) + "</tg-slideshow>",
+                "media": slides,
+            }
+            # PTB 22.8 has no typed sendRichMessage method.
+            result = await self.bot._post("sendRichMessage", data=payload, write_timeout=180)
+        s["ids"].append(result["message_id"])
+
     async def album(self,s,path):
         with zipfile.ZipFile(path) as z:
             slides=z.infolist()
@@ -104,6 +128,13 @@ class Delivery:
                 with z.open(i) as src,dest.open("wb") as out:
                     shutil.copyfileobj(src,out)
                 items.append(dest)
+            if len(items) > 1 and sum(i.file_size for i in slides) <= LIMIT:
+                try:
+                    await self.slideshow(s, items)
+                    return True
+                except BadRequest:
+                    # Only retry a rejected upload, never an ambiguous timeout.
+                    pass
             for n in range(0,len(items),10):
                 with ExitStack() as stack:
                     group=[]
@@ -130,12 +161,13 @@ class Delivery:
             rows = [("audio", "song"), ("anime", "transcript"), *rows, ("trim",)]
         controls = K([[button(s, action) for action in row] for row in rows])
         async def send(media,file):
+            markup = compact_controls(s) if media=="photo" or (media=="document" and platform(s["url"])=="Instagram") else controls
             options={}
             if filename:
                 options["filename"]=filename
                 if media=="audio":
                     options["title"]=title
-            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=controls,write_timeout=180,**options)
+            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=markup,write_timeout=180,**options)
             s["ids"].append(msg.message_id)
             return msg
         cached=self.store.cached(key)
@@ -188,7 +220,9 @@ class Delivery:
             s["size"]=path.stat().st_size
             await self.status(s,tr(u,"upload"))
             if ext==".zip" and mode=="media":
-                await self.album(s,path)
+                if await self.album(s,path):
+                    return "slideshow"
+                controls = compact_controls(s)
             elif path.stat().st_size>LIMIT:
                 with path.open("rb") as f:
                     n=1

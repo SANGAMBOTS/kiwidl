@@ -754,22 +754,26 @@ def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
             shutil.rmtree(TMP_DIR / job_id, ignore_errors=True)
 
 
+def _fetch_slide(url, photo):
+    media.fetch(url, photo)
+    # Instagram can serve WebP even when the CDN URL ends in .jpg.
+    with photo.open("rb") as stream:
+        header = stream.read(12)
+    if header.startswith(b"RIFF") and header[8:] == b"WEBP":
+        raw = photo.rename(photo.with_suffix(".webp"))
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-y", "-f", "webp_pipe",
+                            "-i", str(raw), "-frames:v", "1", "-q:v", "2", str(photo)],
+                           check=True, capture_output=True, timeout=30)
+        finally:
+            raw.unlink(missing_ok=True)
+
+
 def _album(items, job_dir, quality):
     """Bundle mixed Instagram slides in post order without publishing CDN URLs."""
     if len(items) == 1 and items[0].get("photo"):
         photo = job_dir / "01.jpg"
-        media.fetch(items[0]["photo"], photo)
-        # Instagram can serve WebP even when the CDN URL ends in .jpg.
-        with photo.open("rb") as stream:
-            header = stream.read(12)
-        if header.startswith(b"RIFF") and header[8:] == b"WEBP":
-            raw = photo.rename(photo.with_suffix(".webp"))
-            try:
-                subprocess.run(["ffmpeg", "-nostdin", "-y", "-f", "webp_pipe",
-                                "-i", str(raw), "-frames:v", "1", "-q:v", "2", str(photo)],
-                               check=True, capture_output=True, timeout=30)
-            finally:
-                raw.unlink(missing_ok=True)
+        _fetch_slide(items[0]["photo"], photo)
         return photo
     dest = job_dir / "album.zip"
     if not 1 <= len(items) <= 20:
@@ -784,7 +788,7 @@ def _album(items, job_dir, quality):
                 path = job_dir / f"{i:02d}.jpg"
                 candidates = item.get("image_versions2", {}).get("candidates", [])
                 src = item.get("photo") or max(candidates, key=lambda x: x.get("width",0)*x.get("height",0))["url"]
-                media.fetch(src, path)
+                _fetch_slide(src, path)
             archive.write(path, path.name)
             path.unlink()
     return dest

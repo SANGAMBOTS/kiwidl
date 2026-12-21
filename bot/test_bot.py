@@ -88,8 +88,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with zipfile.ZipFile(path,"w") as z:
             z.writestr("01.jpg",b"photo")
             z.writestr("02.mp4",b"video")
+        from telegram.error import BadRequest
+        self.k.bot._post.side_effect=BadRequest("unsupported rich message")
         await self.k.album(self.s,path)
         self.assertEqual([x.type for x in self.k.bot.send_media_group.await_args.args[1]],["photo","video"])
+
+    async def test_slideshow(self):
+        path=self.root/"slides.zip"
+        with zipfile.ZipFile(path,"w") as z:
+            z.writestr("01.jpg",b"photo")
+            z.writestr("02.mp4",b"video")
+        self.k.bot._post.return_value={"message_id": 92}
+        self.assertTrue(await self.k.album(self.s,path))
+        data=self.k.bot._post.await_args.kwargs["data"]
+        rich=data["rich_message"]
+        self.assertIn("<tg-slideshow>",rich["html"])
+        self.assertEqual([x["media"]["type"] for x in rich["media"]],["photo","video"])
+        self.assertEqual(self.s["ids"],[92])
+        self.k.bot.send_media_group.assert_not_awaited()
+        self.assertEqual([b.callback_data for b in data["reply_markup"].inline_keyboard[0]],["file:abc","delete:abc"])
 
     async def test_instagram_single_photo(self):
         self.ext=".jpg"
@@ -97,6 +114,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.k.bot.send_photo.return_value=Obj(message_id=8,photo=[Obj(file_id="photo")])
         self.assertEqual(await self.k.deliver(self.s),"photo")
         self.k.bot.send_photo.assert_awaited_once()
+        self.assertEqual(await self.k.deliver(self.s),"cache")
+        for call in self.k.bot.send_photo.await_args_list:
+            rows=call.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual([b.callback_data for row in rows for b in row],["file:abc","delete:abc"])
         self.k.bot.send_video.assert_not_awaited()
 
     async def test_fail(self):
