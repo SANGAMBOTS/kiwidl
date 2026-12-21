@@ -177,6 +177,11 @@ class Kiwi(Panel,Delivery):
                 details.append("Trim · %ss to %ss" % s["span"])
             if s.get("size"):
                 details.append(f"Size · {s['size']/1048576:.2f} MiB")
+            if s.get("stage"):
+                stage=s["stage"]
+                if s.get("attempt"):
+                    stage+=f" · attempt {s['attempt']}/3"
+                details.append("Stage · "+stage)
             elapsed=time.monotonic()-started
             details.append(f"Elapsed · {elapsed:.1f}s · Sent {len(s['ids'])} · Active/queued {len(self.tasks)}")
             self.log(event,u["id"],s["chat"],"\n".join(details))
@@ -200,6 +205,8 @@ class Kiwi(Panel,Delivery):
         except Exception as e:
             reason = str(e) if isinstance(e, JobFailure) else type(e).__name__
             self.store.error(reason)
+            if e.__cause__ is not None:
+                reason+=" · "+type(e.__cause__).__name__
             record("Failed · "+reason)
             await self.status(s,tr(u,"failed"),[[button(s,"retry"),button(s,"delete")]])
 

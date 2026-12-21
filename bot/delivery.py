@@ -1,3 +1,5 @@
+import httpx
+from telegram.error import NetworkError, RetryAfter
 import asyncio, tempfile, zipfile, shutil
 from pathlib import Path
 from email.message import Message
@@ -75,6 +77,37 @@ class JobFailure(RuntimeError):
 
 
 class Delivery:
+    async def upload(self, s, method, *args, streams=(), **kwargs):
+        """Retry only the current Telegram request, never previously sent parts."""
+        s["stage"]="Telegram upload"
+        for attempt in range(1,4):
+            s["attempt"]=attempt
+            try:
+                return await method(*args, write_timeout=600, read_timeout=120,
+                                    connect_timeout=30, pool_timeout=30, **kwargs)
+            except RetryAfter as exc:
+                delay=exc.retry_after
+                if hasattr(delay,"total_seconds"):
+                    delay=delay.total_seconds()
+                if attempt==3 or delay>120:
+                    raise
+                delay+=1
+                reason="RetryAfter"
+            except NetworkError as exc:
+                # A read timeout may mean Telegram accepted the message already.
+                if attempt==3 or not isinstance(exc.__cause__, (
+                    httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+                    httpx.WriteTimeout, httpx.WriteError
+                )):
+                    raise
+                reason=type(exc.__cause__).__name__
+                delay=2**attempt
+            self.log("Retry upload",s["u"]["id"],s["chat"],
+                     f"#{s['key'][:8]} · {reason} · attempt {attempt+1}/3 in {delay}s")
+            await asyncio.sleep(delay)
+            for stream in streams:
+                stream.seek(0)
+
     async def status(self,s,text,rows=None):
         with suppress(TelegramError):
             await s['msg'].edit_text(text,reply_markup=K(rows or [[button(s,"cancel")]]))
@@ -121,7 +154,7 @@ class Delivery:
         return media_labels(title,disposition,ext,f"{source} - {ident}")
 
     async def slideshow(self, s, items):
-        slides, tags = [], []
+        slides, tags, streams = [], [], []
         payload = {"chat_id": s["chat"], "reply_markup": compact_controls(s)}
         with ExitStack() as stack:
             for n, path in enumerate(items):
@@ -130,14 +163,15 @@ class Delivery:
                 tag = "video" if kind == "video" else "img"
                 tags.append(f'<{tag} src="tg://{kind}?id={key}"/>')
                 slides.append({"id": key, "media": {"type": kind, "media": "attach://" + key}})
-                payload[key] = InputFile(stack.enter_context(path.open("rb")),
+                streams.append(stack.enter_context(path.open("rb")))
+                payload[key] = InputFile(streams[-1],
                                          filename=path.name, read_file_handle=False)
             payload["rich_message"] = {
                 "html": "<tg-slideshow>" + "".join(tags) + "</tg-slideshow>",
                 "media": slides,
             }
             # PTB 22.8 has no typed sendRichMessage method.
-            result = await self.bot._post("sendRichMessage", data=payload, write_timeout=180)
+            result = await self.upload(s,self.bot._post,"sendRichMessage",data=payload,streams=streams)
         s["ids"].append(result["message_id"])
 
     async def album(self,s,path,stem="Album"):
@@ -163,15 +197,16 @@ class Delivery:
                     pass
             for n in range(0,len(items),10):
                 with ExitStack() as stack:
-                    group=[]
+                    group,streams=[],[]
                     for p in items[n:n+10]:
-                        f=InputFile(stack.enter_context(p.open("rb")),filename=p.name,read_file_handle=False)
+                        streams.append(stack.enter_context(p.open("rb")))
+                        f=InputFile(streams[-1],filename=p.name,read_file_handle=False)
                         group.append((InputMediaVideo if p.suffix==".mp4" else InputMediaPhoto)(f))
                     if len(group)>1:
-                        msgs=await self.bot.send_media_group(s["chat"],group,write_timeout=180)
+                        msgs=await self.upload(s,self.bot.send_media_group,s["chat"],group,streams=streams)
                     else:
                         method=self.bot.send_video if isinstance(group[0],InputMediaVideo) else self.bot.send_photo
-                        msgs=[await method(s["chat"],group[0].media,write_timeout=180)]
+                        msgs=[await self.upload(s,method,s["chat"],group[0].media,streams=streams)]
                     s["ids"].extend(m.message_id for m in msgs)
 
     async def deliver(self,s):
@@ -191,7 +226,7 @@ class Delivery:
                 options["filename"]=filename
                 if media=="audio":
                     options["title"]=title
-            msg=await getattr(self.bot,"send_"+media)(s["chat"],file,reply_markup=markup,write_timeout=180,**options)
+            msg=await self.upload(s,getattr(self.bot,"send_"+media),s["chat"],file,reply_markup=markup,**options)
             s["ids"].append(msg.message_id)
             return msg
         cached=self.store.cached(key)
@@ -203,6 +238,8 @@ class Delivery:
                 return "cache"
             except BadRequest:
                 pass
+        s.pop("attempt",None)
+        s["stage"]="Download job"
         jid,info=s.get("reuse") or await self.job(s)
         ext=info.get("extension") or (".mp3" if s["kind"]=="audio" else ".mp4")
         if ext not in (".mp4",".webm",".zip",".mp3",".m4a",".png",".jpg",".jpeg",".webp",".mov",".mkv"):
@@ -220,6 +257,7 @@ class Delivery:
             return "link"
         with tempfile.TemporaryDirectory(dir=TEMP_DIR) as folder:
             path=Path(folder)/("kiwi"+ext)
+            s["stage"]="Fetch file"
             client=await self.api.get_client()
             async with client.stream("GET",(await self.api.get_base_url())+"/v1/files/"+jid,headers=self.api.headers) as r:
                 r.raise_for_status()
@@ -231,6 +269,7 @@ class Delivery:
                         out.write(chunk)
             if not path.stat().st_size or (size and path.stat().st_size!=size):
                 raise ValueError()
+            s["stage"]="Prepare media"
             if s["span"]:
                 path=await clip(path,*s["span"])
                 ext=".mp4"
@@ -245,7 +284,7 @@ class Delivery:
                 with path.open("rb") as f:
                     n=1
                     while part:=f.read(LIMIT):
-                        msg=await self.bot.send_document(s["chat"],part,filename=f"{filename or path.name}.{n:03}",write_timeout=180)
+                        msg=await self.upload(s,self.bot.send_document,s["chat"],part,filename=f"{filename or path.name}.{n:03}")
                         s["ids"].append(msg.message_id)
                         n+=1
             else:

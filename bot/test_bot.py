@@ -8,6 +8,45 @@ from language import links, interval, progress, tr, LANG, WORDS
 from delivery import clip, LIMIT
 
 class Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_upload_retry(self):
+        from telegram.error import TimedOut
+        timeout=TimedOut()
+        timeout.__cause__=httpx.WriteTimeout("slow")
+        sent=Obj(message_id=1,video=Obj(file_id="cached"))
+        self.k.bot.send_video.side_effect=[timeout,sent]
+        with patch("delivery.asyncio.sleep",new_callable=AsyncMock) as sleep:
+            await self.k.deliver(self.s)
+            sleep.assert_awaited_once_with(2)
+        self.assertEqual(self.s["ids"],[1])
+        self.assertEqual(self.k.bot.send_video.await_count,2)
+        self.assertEqual(self.k.bot.send_video.await_args.kwargs["write_timeout"],600)
+        self.assertEqual(self.s["attempt"],2)
+
+    async def test_upload_limits(self):
+        from telegram.error import TimedOut
+        for cause,count in [(httpx.ConnectTimeout,3),(httpx.ReadTimeout,1)]:
+            timeout=TimedOut()
+            timeout.__cause__=cause("timeout")
+            method=AsyncMock(side_effect=timeout)
+            with patch("delivery.asyncio.sleep",new_callable=AsyncMock):
+                with self.assertRaises(TimedOut):
+                    await self.k.upload(self.s,method)
+            self.assertEqual(method.await_count,count)
+
+    async def test_album_retry_rewinds_stream(self):
+        from telegram.error import RetryAfter
+        from io import BytesIO
+        stream=BytesIO(b"photo")
+        reads=[]
+        async def send(**kwargs):
+            reads.append(stream.read())
+            if len(reads)==1:
+                raise RetryAfter(3)
+        with patch("delivery.asyncio.sleep",new_callable=AsyncMock) as sleep:
+            await self.k.upload(self.s,send,streams=[stream])
+            sleep.assert_awaited_once_with(4)
+        self.assertEqual(reads,[b"photo",b"photo"])
+
     async def asyncSetUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
