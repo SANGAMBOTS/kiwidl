@@ -210,7 +210,8 @@ class Kiwi(Panel,Delivery):
             if e.__cause__ is not None:
                 reason+=" · "+type(e.__cause__).__name__
             record("Failed · "+reason)
-            await self.status(s,tr(u,"failed"),[[button(s,"retry"),button(s,"delete")]])
+            key = e.message_key if isinstance(e, JobFailure) else "failed"
+            await self.status(s,tr(u,key),[[button(s,"retry"),button(s,"delete")]])
 
     async def queue(self,m,u,url,kind="video",mode=None,span=None,q=None,reuse=None,query=None):
         uid=u["id"]

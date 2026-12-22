@@ -31,6 +31,18 @@ class MediaTests(unittest.TestCase):
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", spec,
                             "-t", "1", "-c", codec, str(output)], check=True)
 
+    def test_instagram_failure_labels(self):
+        main = self.main
+        for key, exc, expected in [
+            ("restricted", yt_dlp.utils.DownloadError("This content isn't available to everyone: It can't be seen by certain audiences."), "Instagram restricted access"),
+            ("offline", OSError("network unavailable"), "Video download failed"),
+            ("noaudio", media.MissingAudio("No audio stream"), "complete video with audio"),
+        ]:
+            main.jobs[key] = {}
+            with patch.object(main, "TMP_DIR", self.root), patch.object(main, "find_cookies_file", return_value=None), patch("urllib.request.urlopen", side_effect=OSError), patch.object(main,"fetch_instagram_media_info_direct",return_value=None), patch.object(yt_dlp.YoutubeDL,"download",side_effect=exc):
+                main._run_download_task(key, "https://www.instagram.com/reel/example/", "video", "best")
+            self.assertIn(expected,main.jobs[key]["error"])
+
     def test_resolution(self):
         formats = [
             dict(quality="720p60", has_video=True, bitrate=5000, url="a"),

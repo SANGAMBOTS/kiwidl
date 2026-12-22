@@ -65,7 +65,11 @@ class JobFailure(RuntimeError):
     def __init__(self, info):
         error = str(info.get("error") or "").lower()
         reason = "Download job failed"
-        if info.get("status") == "cancelled":
+        self.message_key = "failed"
+        if error == "instagram restricted access to this post.":
+            reason = "Instagram access restricted"
+            self.message_key = "ig_restricted"
+        elif info.get("status") == "cancelled":
             reason = "Download cancelled"
         elif "complete video with audio" in error:
             reason = "No verified video with audio"

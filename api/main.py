@@ -1088,9 +1088,19 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
         if candidates:
             finish_best()
             return
+        detail = str(e).lower().replace(chr(8217), "'")
+        if ig_shortcode and any(marker in detail for marker in (
+            "isn't available to everyone", "can't be seen by certain audiences",
+            "not available to everyone", "login required", "private account",
+        )):
+            jobs[job_id].update(status="failed", error="Instagram restricted access to this post.")
+            return
         if media_type == "video":
-            logger.warning("No verified video for %s (%s)", job_id, type(e).__name__)
-            jobs[job_id].update(status="failed", error="Could not retrieve a complete video with audio. The source may be silent or unavailable.")
+            logger.warning("Video fallback failed for %s (%s)", job_id, type(e).__name__)
+            message = "Video download failed."
+            if isinstance(e, media.MissingAudio):
+                message = "Could not retrieve a complete video with audio."
+            jobs[job_id].update(status="failed", error=message)
             return
         import traceback
         tb = traceback.format_exc()

@@ -196,6 +196,13 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([b.callback_data for row in rows for b in row],["file:abc","delete:abc"])
         self.k.bot.send_video.assert_not_awaited()
 
+    async def test_restricted_post(self):
+        from delivery import JobFailure
+        failure = JobFailure({"status":"failed","error":"Instagram restricted access to this post."})
+        with patch.object(self.k,"deliver",side_effect=failure):
+            await self.k.run(self.s)
+        self.assertEqual(self.m.edit_text.await_args.args[0],tr(self.u,"ig_restricted"))
+
     async def test_fail(self):
         self.state="failed"
         await self.k.run(self.s)
