@@ -734,6 +734,17 @@ async def get_media_info(payload: InfoRequest, authenticated: bool = Depends(ver
     }
 
 
+def _instagram_failure(exc):
+    text = str(exc).lower().replace(chr(8217), "'")
+    if any(s in text for s in ("isn't available to everyone", "can't be seen by certain audiences",
+                               "not available to everyone", "login required", "private account",
+                               "restricted media", "login_required")):
+        return "restricted"
+    if "empty media response" in text or "instagram api is not granting access" in text:
+        return "empty"
+    return None
+
+
 def _run_download_task(job_id: str, url: str, media_type: str, quality: str):
     job = jobs[job_id]
     tracker = job.setdefault("transfer", transfer.Transfer())
@@ -860,7 +871,7 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
             if jobs[job_id].get("album") and ig_data.get("album"):
                 finish(_album(ig_data["album"], job_dir, quality, jobs[job_id]["title"]))
                 return
-            if ig_data.get("success") and ig_data.get("video_url"):
+            if ig_data.get("success") and (ig_data.get("video_url") or ig_data.get("video_versions") or ig_data.get("video_dash_manifest")):
                 if media_type == "video":
                     if consider(media.instagram_pair(ig_data, quality), f"ig_{ig_shortcode}.mp4"):
                         return
@@ -892,7 +903,7 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
             if jobs[job_id].get("album") and ig_item.get("carousel_media"):
                 finish(_album(ig_item["carousel_media"], job_dir, quality, jobs[job_id]["title"]))
                 return
-            if media_type == "video" and ig_item.get("video_versions"):
+            if media_type == "video" and (ig_item.get("video_versions") or ig_item.get("video_url") or ig_item.get("video_dash_manifest")):
                 try:
                     if consider(media.instagram_pair(ig_item, quality), f"reel_{ig_shortcode}.mp4"):
                         return
@@ -1057,9 +1068,24 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
     ydl_opts.setdefault("progress_hooks", []).append(remember_title)
     logger.info("Starting fallback download for job %s", job_id)
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            if ydl.download([url]):
-                raise ValueError("Download failed")
+        request_url = url
+        for attempt in range(2):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    if ydl.download([request_url]):
+                        raise ValueError("Download failed")
+                break
+            except yt_dlp.utils.DownloadError as exc:
+                if (attempt or candidates or media_type != "video" or not ig_shortcode
+                        or not re.search(r"/reels?/", url) or _instagram_failure(exc) != "empty"):
+                    raise
+                logger.info("Retrying empty Instagram media response for job %s", job_id)
+                if tracker:
+                    if tracker.cancel.wait(1):
+                        tracker.check()
+                else:
+                    time.sleep(1)
+                request_url = f"https://www.instagram.com/reel/{ig_shortcode}/"
 
         if media_type == "video":
             source = next((p for p in (job_dir / "fallback").glob("source.*")
@@ -1067,7 +1093,10 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
             if source is None:
                 raise ValueError("No completed video")
             dest = job_dir / f"kiwi_{job_id}.mp4"
-            actual = media.mux(source, None, dest)
+            try:
+                actual = media.mux(source, None, dest)
+            except media.MissingAudio:
+                actual = media.remux_video_only(source, dest)
             candidates.append((actual, dest))
             finish_best()
             return
@@ -1084,16 +1113,17 @@ def _download(job_id: str, url: str, media_type: str, quality: str):
         jobs[job_id]["status"] = "done"
         jobs[job_id]["file_path"] = str(final_file)
         jobs[job_id]["filename"] = final_file.name
+    except transfer.Cancelled:
+        raise
     except Exception as e:
         if candidates:
             finish_best()
             return
-        detail = str(e).lower().replace(chr(8217), "'")
-        if ig_shortcode and any(marker in detail for marker in (
-            "isn't available to everyone", "can't be seen by certain audiences",
-            "not available to everyone", "login required", "private account",
-        )):
-            jobs[job_id].update(status="failed", error="Instagram restricted access to this post.")
+        ig_failure = _instagram_failure(e) if ig_shortcode else None
+        if ig_failure:
+            message = ("Instagram restricted access to this post." if ig_failure == "restricted"
+                       else "Instagram returned no media after extraction.")
+            jobs[job_id].update(status="failed", error=message)
             return
         if media_type == "video":
             logger.warning("Video fallback failed for %s (%s)", job_id, type(e).__name__)

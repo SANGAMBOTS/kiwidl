@@ -124,6 +124,22 @@ def mux(video, audio, dest):
     return dimensions(streams["video"])
 
 
+def remux_video_only(video, dest):
+    transfer.phase("Merging")
+    v = probe(video)
+    if "video" not in v:
+        raise ValueError("No video stream")
+    args = [
+        "ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
+        "-i", str(video), "-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart", str(dest),
+    ]
+    subprocess.run(args, timeout=240, capture_output=True, check=True)
+    streams = probe(dest)
+    if "video" not in streams:
+        raise ValueError("Incomplete MP4")
+    return dimensions(streams["video"])
+
+
 def fetch(url, path):
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=150) as response, path.open("wb") as out:
