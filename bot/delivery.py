@@ -69,6 +69,11 @@ class JobFailure(RuntimeError):
         if error == "instagram restricted access to this post.":
             reason = "Instagram access restricted"
             self.message_key = "ig_restricted"
+        elif error == "instagram returned no media after extraction.":
+            reason = "Instagram returned no media"
+            self.message_key = "ig_empty"
+        elif error == "video download failed.":
+            reason = "Video download failed"
         elif info.get("status") == "cancelled":
             reason = "Download cancelled"
         elif "complete video with audio" in error:

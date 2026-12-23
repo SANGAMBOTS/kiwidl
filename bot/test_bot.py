@@ -203,6 +203,13 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await self.k.run(self.s)
         self.assertEqual(self.m.edit_text.await_args.args[0],tr(self.u,"ig_restricted"))
 
+    async def test_empty_reel_message(self):
+        from delivery import JobFailure
+        failure = JobFailure({"status":"failed","error":"Instagram returned no media after extraction."})
+        with patch.object(self.k,"deliver",side_effect=failure):
+            await self.k.run(self.s)
+        self.assertEqual(self.m.edit_text.await_args.args[0],tr(self.u,"ig_empty"))
+
     async def test_fail(self):
         self.state="failed"
         await self.k.run(self.s)

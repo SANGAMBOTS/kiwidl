@@ -43,6 +43,36 @@ class MediaTests(unittest.TestCase):
                 main._run_download_task(key, "https://www.instagram.com/reel/example/", "video", "best")
             self.assertIn(expected,main.jobs[key]["error"])
 
+    def test_empty_instagram_retry(self):
+        main = self.main
+        url = "https://www.instagram.com/reel/example/"
+        empty = yt_dlp.utils.DownloadError("Instagram sent an empty media response.")
+        for key, retry in [("recover", True), ("still_empty", False)]:
+            main.jobs[key] = {}
+            def recover(urls):
+                self.assertEqual(urls, [url])
+                if not retry:
+                    raise empty
+                folder = self.root / key / "fallback"
+                folder.mkdir()
+                media.mux(self.video, self.audio, folder / "source.mp4")
+                return 0
+            calls = []
+            def download(urls):
+                calls.append(urls)
+                if len(calls) == 1:
+                    raise empty
+                return recover(urls)
+            with patch.object(main, "TMP_DIR", self.root), patch.object(main, "find_cookies_file",return_value=None), patch("urllib.request.urlopen",side_effect=OSError), patch.object(main,"fetch_instagram_media_info_direct",return_value=None), patch.object(yt_dlp.YoutubeDL,"download",side_effect=download):
+                main._run_download_task(key,url+"?cnvx=sample","video","best")
+            self.assertEqual(len(calls),2)
+            job = main.jobs[key]
+            if retry:
+                self.assertEqual(job["status"],"done")
+                self.assertIn("audio",media.probe(job["file_path"]))
+            else:
+                self.assertIn("Instagram returned no media",job["error"])
+
     def test_resolution(self):
         formats = [
             dict(quality="720p60", has_video=True, bitrate=5000, url="a"),

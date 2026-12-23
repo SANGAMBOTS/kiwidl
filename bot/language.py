@@ -38,6 +38,7 @@ WORDS = {
 "loading": ("Downloading","डाउनलोड जारी है","Download ho raha hai"),
 "upload": ("Sending to Telegram","टेलीग्राम पर भेज रहे हैं","Telegram par bhej rahe hain"),
 "retry": ("Retry","फिर कोशिश करें","Phir try karo"),
+"ig_empty": ("Instagram returned no media. Check if the Reel opens while signed out, or retry later.","Instagram से मीडिया नहीं मिला। लॉग आउट करके रील जाँचें या बाद में कोशिश करें।","Instagram se media nahi mila. Logout karke Reel check karo ya baad mein retry karo."),
 "ig_restricted": ("Instagram restricted access to this post. Please send a publicly available link.","Instagram ने इस पोस्ट का ऐक्सेस सीमित किया है। कोई सार्वजनिक लिंक भेजें।","Instagram ne is post ka access restrict kiya hai. Public link bhejo."),
 "failed": ("Could not complete this request. Check the link or try again.","अनुरोध पूरा नहीं हुआ। लिंक जाँचकर फिर कोशिश करें।","Request fail hui. Link check karke phir try karo."),
 "audio": ("Extract Audio","ऑडियो निकालें","Audio nikalo"),
